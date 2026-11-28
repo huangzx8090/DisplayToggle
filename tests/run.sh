@@ -25,3 +25,5 @@ swiftc DisplayPolicy.swift ModeCatalog.swift LidGeometry.swift SettingsModel.swi
 "$TEST_DIR/settings-state-tests"
 swiftc LidGeometry.swift LidIllustration.swift tests/MacBookAssetTests.swift -o "$TEST_DIR/macbook-asset-tests"
 "$TEST_DIR/macbook-asset-tests"
+swiftc DisplayScene.swift tests/DisplaySceneTests.swift -o "$TEST_DIR/display-scene-tests"
+"$TEST_DIR/display-scene-tests"

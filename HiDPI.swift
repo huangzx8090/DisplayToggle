@@ -25,19 +25,21 @@ struct HiDPIDisplay: Codable, Hashable {
     let vendor: UInt32
     let model: UInt32
     let serial: UInt32
+    let uuid: UUID?
 
     init(_ id: CGDirectDisplayID) {
         self.id = id
         vendor = CGDisplayVendorNumber(id)
         model = CGDisplayModelNumber(id)
         serial = CGDisplaySerialNumber(id)
+        uuid = DisplayInfo.uuid(id)
     }
 
     var isAvailable: Bool {
         CGDisplayIsOnline(id) != 0 && CGDisplayIsBuiltin(id) == 0 &&
         DisplayService.externalExclusionReason(id) == nil &&
         CGDisplayVendorNumber(id) == vendor && CGDisplayModelNumber(id) == model &&
-        CGDisplaySerialNumber(id) == serial
+        CGDisplaySerialNumber(id) == serial && (uuid == nil || DisplayInfo.uuid(id) == uuid)
     }
 }
 

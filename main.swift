@@ -548,6 +548,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var timer: Timer?
     private var settingsController: SettingsWindowController?
+    private lazy var sceneModel = DisplaySceneModel()
 
     /// 用户意图：内屏应该处于关闭状态
     private var wantBuiltinOff = false
@@ -1173,7 +1174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func adjustDDC(display: HiDPIDisplay, feature: DDCFeature, percent: Double) {
-        guard !ddcBusy.contains(display) else { return }
+        guard !sceneModel.isApplying, !ddcBusy.contains(display) else { return }
         if feature.requiresBackup && Lid.state == .open && DisplayService.isBuiltinActive() {
             ManualOverride.holdForPreview()
         }
@@ -1210,7 +1211,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func confirmDDCPreview(_ url: URL, transaction: DDCTransaction) {
+    private func askToKeepDDCPreview(_ transaction: DDCTransaction) -> Bool {
+        guard ProcessInfo.processInfo.systemUptime < transaction.deadlineUptime else { return false }
         let alert = NSAlert()
         alert.messageText = "保留新的\(transaction.feature.title)？"
         alert.informativeText = "当前没有其他可用屏幕；未及时确认时会自动尝试还原。"
@@ -1228,8 +1230,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         let response = alert.runModal()
         timer.invalidate()
-        if response == .alertFirstButtonReturn {
-            if !DDCPreview.confirm(url) { showAlert("确认已超时，正在还原原硬件设置。") }
+        return response == .alertFirstButtonReturn
+    }
+
+    private func confirmDDCPreview(_ url: URL, transaction: DDCTransaction) {
+        if askToKeepDDCPreview(transaction) {
+            if !DDCPreview.confirm(url, transaction: transaction) { showAlert("确认已超时，正在还原原硬件设置。") }
         } else {
             ddcQueue.async { [weak self] in
                 let error = DDCPreview.restoreNow(url, transaction: transaction)
@@ -1255,7 +1261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         slider.maxValue = 100
         slider.doubleValue = reading.percent
         slider.isContinuous = false
-        slider.isEnabled = !ddcBusy.contains(display)
+        slider.isEnabled = !sceneModel.isApplying && !ddcBusy.contains(display)
         slider.target = self
         slider.action = #selector(adjustDDC(_:))
         view.addSubview(label)
@@ -1270,7 +1276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func selectHiDPIMode(display: HiDPIDisplay, mode: HiDPIMode) {
-        guard !hiDPIBusy else { return }
+        guard !sceneModel.isApplying, !hiDPIBusy else { return }
         // 保持内屏作为预览期间的备用画面，独立于外屏的显示配置。
         if Lid.state == .open && DisplayService.isBuiltinActive() { ManualOverride.holdForPreview() }
         hiDPIBusy = true
@@ -1438,6 +1444,92 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         rebuildMenu()
     }
 
+    // MARK: 场景预设
+
+    private func runSceneIO<Value>(_ work: @escaping () -> Value) async -> Value {
+        await withCheckedContinuation { continuation in
+            // 和原设置共用 DDC 队列，避免在同一显示器上交错读写。
+            ddcQueue.async { continuation.resume(returning: work()) }
+        }
+    }
+
+    private func readSceneDisplays() async -> [SceneDisplaySettings] {
+        guard !screensSleeping else { return [] }
+        var names: [CGDirectDisplayID: String] = [:]
+        for screen in NSScreen.screens {
+            if let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+                names[id.uint32Value] = screen.localizedName
+            }
+        }
+        let displayNames = names
+        return await runSceneIO { SceneDisplayService.readSettings(names: displayNames) }
+    }
+
+    @objc private func selectScene(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let id = UUID(uuidString: raw) else { return }
+        applyScene(id, fromMenu: true)
+    }
+
+    private func applyScene(_ id: UUID, fromMenu: Bool = false) {
+        guard !sceneModel.isApplying, let preset = sceneModel.presets.first(where: { $0.id == id }) else { return }
+        guard !screensSleeping, ddcBusy.isEmpty, !hiDPIBusy else {
+            let message = screensSleeping ? "请先唤醒显示器。" : "请等待当前显示器调整完成。"
+            sceneModel.lastReport = SceneApplyReport(name: preset.name, issues: [message])
+            if fromMenu { showAlert(message) }
+            return
+        }
+        sceneModel.applyingID = id
+        sceneModel.lastReport = nil
+        rebuildMenu()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            var report = SceneApplyReport(name: preset.name)
+            let displays = await self.runSceneIO { SceneDisplayService.displays() }
+            for target in preset.targets {
+                guard !self.screensSleeping, let display = displays[target.id], display.isAvailable else {
+                    report.issues.append("\(target.name)：未连接、已息屏或正在镜像")
+                    continue
+                }
+                if let profile = target.profile {
+                    let issue = await self.runSceneIO { SceneColorService.set(profile, on: display) }
+                    report.record(issue, field: "色彩", display: target.name)
+                }
+                if let brightness = target.brightness {
+                    let issue = await self.applySceneBrightness(brightness, display: display)
+                    report.record(issue, field: "亮度", display: target.name)
+                }
+            }
+            self.sceneModel.lastReport = report
+            self.sceneModel.applyingID = nil
+            dtlog("scene applied=\(report.applied) issues=\(report.issues.count)")
+            if preset.targets.contains(where: { $0.brightness != nil }) {
+                self.refreshDDC()
+            } else {
+                self.rebuildMenu()
+            }
+            if fromMenu && !report.issues.isEmpty {
+                self.showAlert(([report.title] + report.issues).joined(separator: "\n"))
+            }
+        }
+    }
+
+    private func applySceneBrightness(_ brightness: Int, display: SceneDisplay) async -> String? {
+        guard !screensSleeping else { return "显示器已息屏" }
+        if !display.isBuiltin, Lid.state == .open, DisplayService.isBuiltinVisible(), ManualOverride.current == nil {
+            ManualOverride.holdForPreview()
+        }
+        let result = await runSceneIO { SceneDisplayService.setBrightness(brightness, on: display) }
+        switch result {
+        case .complete(let issue):
+            return issue
+        case .preview(let url, let transaction):
+            if display.isAvailable, askToKeepDDCPreview(transaction), display.isAvailable,
+               DDCPreview.confirm(url, transaction: transaction) { return nil }
+            let issue = await runSceneIO { DDCPreview.restoreNow(url, transaction: transaction) }
+            return issue ?? "已还原原亮度"
+        }
+    }
+
     // MARK: 原生设置窗口
 
     @objc private func showSettings() {
@@ -1472,8 +1564,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 openLog: { [weak self] in self?.openLog() },
                 exportDiagnostics: { [weak self] in self?.exportDiagnostics() },
                 checkUpdates: { [weak self] in self?.checkForUpdates() })
+            let sceneActions = SceneSettingsActions(
+                readDisplays: { [weak self] in await self?.readSceneDisplays() ?? [] },
+                apply: { [weak self] id in self?.applyScene(id) },
+                didEdit: { [weak self] in self?.rebuildMenu() })
             settingsController = SettingsWindowController(
-                model: DisplaySettingsModel(state: makeSettingsState(), actions: actions))
+                model: DisplaySettingsModel(state: makeSettingsState(), actions: actions),
+                scenes: sceneModel, sceneActions: sceneActions)
         }
         settingsController?.model.update(makeSettingsState())
         settingsController?.present()
@@ -1507,7 +1604,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.loginEnabled = LoginItem.isEnabled
         state.version = Updater.currentVersion
         state.displaysLoaded = hiDPILoaded
-        state.displayModeBusy = hiDPIBusy
+        state.displayModeBusy = hiDPIBusy || sceneModel.isApplying
         state.hardwareReading = ddcReading
         // 复用后台读取的模式/DDC快照，窗口刷新不再访问慢速硬件接口。
         state.displays = hiDPISnapshots.map { snapshot in
@@ -1531,7 +1628,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         SettingsHardwareControl(id: feature.rawValue, title: feature.title, percent: $0.percent)
                     }
                 },
-                hardwareMessage: hardwareMessage, hardwareBusy: ddcBusy.contains(snapshot.display))
+                hardwareMessage: hardwareMessage, hardwareBusy: sceneModel.isApplying || ddcBusy.contains(snapshot.display))
         }
         return state
     }
@@ -1599,6 +1696,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let settings = NSMenuItem(title: "设置…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
+        if !sceneModel.presets.isEmpty {
+            let group = NSMenuItem(title: "场景预设", action: nil, keyEquivalent: "")
+            let submenu = NSMenu()
+            submenu.autoenablesItems = false
+            for preset in sceneModel.presets {
+                let item = NSMenuItem(title: preset.name, action: #selector(selectScene(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = preset.id.uuidString
+                item.isEnabled = !sceneModel.isApplying && ddcBusy.isEmpty && !hiDPIBusy
+                submenu.addItem(item)
+            }
+            group.submenu = submenu
+            menu.addItem(group)
+        }
         menu.addItem(.separator())
 
         let off = NSMenuItem(title: "关闭内屏", action: #selector(turnOff), keyEquivalent: "d")
@@ -1708,7 +1819,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         item.target = self
                         item.representedObject = HiDPISelection(display: snapshot.display, mode: mode)
                         item.state = mode.matches(snapshot.current) ? .on : .off
-                        item.isEnabled = !hiDPIBusy && !snapshot.mirrored && snapshot.canRestore
+                        item.isEnabled = !sceneModel.isApplying && !hiDPIBusy && !snapshot.mirrored && snapshot.canRestore
                         submenu.addItem(item)
                     }
                     group.submenu = submenu
