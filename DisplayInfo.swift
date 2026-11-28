@@ -1,3 +1,4 @@
+import ColorSync
 import CoreGraphics
 import Foundation
 
@@ -9,6 +10,11 @@ private let createDisplayInfo: DisplayInfoFn? = {
 }()
 
 enum DisplayInfo {
+    static func uuid(_ display: CGDirectDisplayID) -> UUID? {
+        guard let value = CGDisplayCreateUUIDFromDisplayID(display)?.takeRetainedValue() else { return nil }
+        return UUID(uuidString: CFUUIDCreateString(nil, value) as String)
+    }
+
     static func properties(_ display: CGDirectDisplayID) -> [String: Any]? {
         createDisplayInfo?(display)?.takeRetainedValue() as? [String: Any]
     }

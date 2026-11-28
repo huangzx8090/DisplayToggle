@@ -7,7 +7,7 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
 final class SettingsWindowController: NSWindowController {
     let model: DisplaySettingsModel
 
-    init(model: DisplaySettingsModel) {
+    init(model: DisplaySettingsModel, scenes: DisplaySceneModel, sceneActions: SceneSettingsActions) {
         self.model = model
         let window = SettingsWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1060, height: 760),
@@ -17,7 +17,8 @@ final class SettingsWindowController: NSWindowController {
         window.contentMinSize = NSSize(width: 900, height: 630)
         window.isReleasedWhenClosed = false
         window.setFrameAutosaveName("DisplayToggleSettings")
-        window.contentView = NSHostingView(rootView: SettingsRootView(model: model))
+        window.contentView = NSHostingView(rootView: SettingsRootView(
+            model: model, scenes: scenes, sceneActions: sceneActions))
         if !window.setFrameUsingName("DisplayToggleSettings") { window.center() }
         super.init(window: window)
     }
@@ -45,6 +46,7 @@ private final class SettingsWindow: NSWindow {
 private enum SettingsPage: String, CaseIterable, Identifiable {
     case display = "显示与策略"
     case external = "外接显示器"
+    case scenes = "场景预设"
     case general = "通用与诊断"
 
     var id: String { rawValue }
@@ -52,6 +54,7 @@ private enum SettingsPage: String, CaseIterable, Identifiable {
         switch self {
         case .display: return "macbook"
         case .external: return "display"
+        case .scenes: return "slider.horizontal.3"
         case .general: return "gearshape"
         }
     }
@@ -59,6 +62,8 @@ private enum SettingsPage: String, CaseIterable, Identifiable {
 
 private struct SettingsRootView: View {
     @ObservedObject var model: DisplaySettingsModel
+    let scenes: DisplaySceneModel
+    let sceneActions: SceneSettingsActions
     @ViewState<SettingsPage> private var page = .display
 
     var body: some View {
@@ -115,6 +120,7 @@ private struct SettingsRootView: View {
                     switch page {
                     case .display: displayPage
                     case .external: externalPage
+                    case .scenes: SceneSettingsView(model: scenes, actions: sceneActions)
                     case .general: generalPage
                     }
                 }
@@ -151,6 +157,7 @@ private struct SettingsRootView: View {
         switch page {
         case .display: return "跟随开盖角度，调整内外屏的使用方式。"
         case .external: return "查看实际可用的模式，调整显示器支持的硬件控制。"
+        case .scenes: return "保存各屏幕的亮度和色彩描述文件，一键切换。"
         case .general: return "登录启动、更新和当前显示状态的诊断。"
         }
     }

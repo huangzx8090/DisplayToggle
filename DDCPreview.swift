@@ -62,8 +62,11 @@ enum DDCPreview {
         }
     }
 
-    static func confirm(_ url: URL) -> Bool {
-        url.path.withCString { unlink($0) == 0 }
+    static func confirm(_ url: URL, transaction: DDCTransaction) -> Bool {
+        PreviewLock.withLock(url, failure: false) {
+            guard ProcessInfo.processInfo.systemUptime < transaction.deadlineUptime else { return false }
+            return url.path.withCString { unlink($0) == 0 }
+        }
     }
 
     @discardableResult
