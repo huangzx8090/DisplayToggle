@@ -1203,7 +1203,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.showAlert(message)
                 }
                 if case .preview(let url, let transaction, _) = result {
-                    self.confirmDDCPreview(url, transaction: transaction)
+                    let keep = self.askToKeepDDCPreview(transaction)
+                    self.finishDDCPreview(url, transaction: transaction, keep: keep)
                 }
                 self.ddcBusy.remove(display)
                 self.rebuildMenu()
@@ -1211,6 +1212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @MainActor
     private func askToKeepDDCPreview(_ transaction: DDCTransaction) -> Bool {
         guard ProcessInfo.processInfo.systemUptime < transaction.deadlineUptime else { return false }
         let alert = NSAlert()
@@ -1233,8 +1235,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return response == .alertFirstButtonReturn
     }
 
-    private func confirmDDCPreview(_ url: URL, transaction: DDCTransaction) {
-        if askToKeepDDCPreview(transaction) {
+    private func finishDDCPreview(_ url: URL, transaction: DDCTransaction, keep: Bool) {
+        if keep {
             if !DDCPreview.confirm(url, transaction: transaction) { showAlert("确认已超时，正在还原原硬件设置。") }
         } else {
             ddcQueue.async { [weak self] in
@@ -1453,6 +1455,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @MainActor
     private func readSceneDisplays() async -> [SceneDisplaySettings] {
         guard !screensSleeping else { return [] }
         var names: [CGDirectDisplayID: String] = [:]
@@ -1513,6 +1516,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    // 硬件读写交给 DDC 队列，await 返回后的预览确认仍须在主线程显示。
+    @MainActor
     private func applySceneBrightness(_ brightness: Int, display: SceneDisplay) async -> String? {
         guard !screensSleeping else { return "显示器已息屏" }
         if !display.isBuiltin, Lid.state == .open, DisplayService.isBuiltinVisible(), ManualOverride.current == nil {
@@ -1523,8 +1528,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .complete(let issue):
             return issue
         case .preview(let url, let transaction):
-            if display.isAvailable, askToKeepDDCPreview(transaction), display.isAvailable,
-               DDCPreview.confirm(url, transaction: transaction) { return nil }
+            if display.isAvailable, askToKeepDDCPreview(transaction) {
+                let kept = await runSceneIO {
+                    display.isAvailable && DDCPreview.confirm(url, transaction: transaction)
+                }
+                if kept { return nil }
+            }
             let issue = await runSceneIO { DDCPreview.restoreNow(url, transaction: transaction) }
             return issue ?? "已还原原亮度"
         }
