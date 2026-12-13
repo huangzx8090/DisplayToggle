@@ -9,6 +9,12 @@ struct SceneDisplay {
     let name: String
     let isBuiltin: Bool
 
+    var device: SceneDevice {
+        let hardware = isBuiltin ? nil : SceneHardware(vendor: CGDisplayVendorNumber(id),
+            model: CGDisplayModelNumber(id), serial: CGDisplaySerialNumber(id))
+        return SceneDevice(id: uuid, name: name, hardware: hardware)
+    }
+
     var isAvailable: Bool {
         guard CGDisplayIsOnline(id) != 0, CGDisplayIsActive(id) != 0,
               CGDisplayIsAsleep(id) == 0, CGDisplayIsInMirrorSet(id) == 0,
@@ -58,7 +64,7 @@ enum SceneDisplayService {
                 if !profiles.contains(profile) { profiles.insert(profile, at: 1) }
             }
             return SceneDisplaySettings(id: display.uuid, name: display.name, isBuiltin: display.isBuiltin,
-                                        brightness: value.map { Int($0.rounded()) }, profile: profile, profiles: profiles)
+                                        brightness: value.map { Int($0.rounded()) }, profile: profile, profiles: profiles, hardware: display.device.hardware)
         }
     }
 

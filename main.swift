@@ -572,6 +572,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var ddcValues: [HiDPIDisplay: [DDCReading]] = [:]
     private var ddcDisplays: Set<HiDPIDisplay> = []
     private var ddcGeneration = 0
+    private let brightnessKeys = BrightnessKeys()
+    private var keyDisplay: HiDPIDisplay?
+    private var queuedSteps = 0
+    private var keysEnabled: Bool {
+        get { !UserDefaults.standard.bool(forKey: "disableExternalBrightnessKeys") }
+        set { UserDefaults.standard.set(!newValue, forKey: "disableExternalBrightnessKeys") }
+    }
     private var ddcLoaded = false
     private var ddcReading = false
     private var ddcBusy: Set<HiDPIDisplay> = []
@@ -702,6 +709,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         installSignalHandlers()
         setupStatusItem()
+        brightnessKeys.onStep = { [weak self] step in self?.handleBrightnessKey(step) }
+        if keysEnabled { brightnessKeys.start() }
         // 启动时对齐真实状态
         wantBuiltinOff = !DisplayService.isBuiltinActive() && DisplayService.externalCount() > 0
         setupDisplayCallback()
@@ -724,6 +733,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        brightnessKeys.stop()
         // 退出时把内屏恢复回来，避免留下"关着内屏又没人管"的黑屏状态。
         // 但合盖时绝不点亮内屏——不然就成了"合着盖内屏却亮着"。
         restoreForShutdown()
@@ -1162,6 +1172,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: 动作
 
+    private func handleBrightnessKey(_ step: Int) {
+        guard keysEnabled, !screensSleeping, !sceneModel.isApplying, !hiDPIBusy,
+              !DisplayService.isBuiltinActive(), !ddcReading,
+              let display = ddcDisplays.first(where: { $0.id == CGMainDisplayID() }),
+              display.isAvailable, ddcValues[display]?.contains(where: { $0.feature == .brightness }) == true else { return }
+        if keyDisplay == display {
+            queuedSteps = max(-20, min(20, queuedSteps + step))
+            return
+        }
+        guard keyDisplay == nil, !ddcBusy.contains(display) else { return }
+        keyDisplay = display
+        ddcBusy.insert(display)
+        let generation = ddcGeneration
+        ddcQueue.async { [weak self] in
+            let actual = DDCPreview.stepBrightness(display, steps: step)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.keyDisplay = nil
+                self.ddcBusy.remove(display)
+                let pending = self.queuedSteps
+                self.queuedSteps = 0
+                guard generation == self.ddcGeneration, display.isAvailable else { return }
+                if let actual {
+                    self.ddcValues[display]?.removeAll { $0.feature == .brightness }
+                    self.ddcValues[display]?.append(actual)
+                    self.brightnessKeys.show("☀  外屏亮度  \(Int(actual.percent.rounded()))%", display: display.id)
+                    if pending != 0 && CGMainDisplayID() == display.id { self.handleBrightnessKey(pending) }
+                } else {
+                    self.brightnessKeys.show("未能确认外屏亮度", display: display.id)
+                    self.refreshDDC()
+                }
+                self.rebuildMenu()
+            }
+        }
+    }
+
     @objc private func refreshDDC() {
         ddcLoaded = false
         scheduleDDCRefresh(displays: Set(hiDPISnapshots.map(\.display)))
@@ -1278,7 +1324,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func selectHiDPIMode(display: HiDPIDisplay, mode: HiDPIMode) {
-        guard !sceneModel.isApplying, !hiDPIBusy else { return }
+        guard !sceneModel.isApplying, !hiDPIBusy, keyDisplay == nil else { return }
         // 保持内屏作为预览期间的备用画面，独立于外屏的显示配置。
         if Lid.state == .open && DisplayService.isBuiltinActive() { ManualOverride.holdForPreview() }
         hiDPIBusy = true
@@ -1305,7 +1351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func confirmHiDPIPreview(_ url: URL, transaction: HiDPITransaction) {
         let alert = NSAlert()
         alert.messageText = "保留这个显示模式？"
-        alert.informativeText = "\(transaction.target.width)×\(transaction.target.height)\(transaction.target.isHiDPI ? " HiDPI" : "")。\n未及时确认会自动还原。"
+        alert.informativeText = "\(transaction.target.title)\(transaction.target.isHiDPI ? " HiDPI" : "")。\n未及时确认会自动还原。"
         alert.addButton(withTitle: "保留")
         alert.addButton(withTitle: "还原")
         let remaining = max(0.1, transaction.deadlineUptime - ProcessInfo.processInfo.systemUptime + 0.3)
@@ -1456,15 +1502,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @MainActor
-    private func readSceneDisplays() async -> [SceneDisplaySettings] {
-        guard !screensSleeping else { return [] }
+    private func screenNames() -> [CGDirectDisplayID: String] {
         var names: [CGDirectDisplayID: String] = [:]
         for screen in NSScreen.screens {
             if let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
                 names[id.uint32Value] = screen.localizedName
             }
         }
-        let displayNames = names
+        return names
+    }
+
+    @MainActor
+    private func readSceneDisplays() async -> [SceneDisplaySettings] {
+        guard !screensSleeping else { return [] }
+        let displayNames = screenNames()
         return await runSceneIO { SceneDisplayService.readSettings(names: displayNames) }
     }
 
@@ -1487,10 +1538,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             var report = SceneApplyReport(name: preset.name)
-            let displays = await self.runSceneIO { SceneDisplayService.displays() }
-            for target in preset.targets {
+            let names = self.screenNames()
+            let displays = await self.runSceneIO { SceneDisplayService.displays(names: names) }
+            let resolved = preset.resolved(on: displays.values.map(\.device), confirm: confirmSceneDevice)
+            if let issue = self.sceneModel.rememberPorts(original: preset, resolved: resolved) {
+                report.issues.append(issue)
+            }
+            for target in resolved.targets {
                 guard !self.screensSleeping, let display = displays[target.id], display.isAvailable else {
-                    report.issues.append("\(target.name)：未连接、已息屏或正在镜像")
+                    report.issues.append("\(target.name)：未连接、已息屏、正在镜像或无法唯一识别，请在预设中编辑设备")
                     continue
                 }
                 if let profile = target.profile {
@@ -1555,6 +1611,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 },
                 setKeepOnWhenClosed: { [weak self] in self?.setAllowLidClosed($0) },
                 setAutoTrueTone: { [weak self] in self?.setAutoTrueTone($0) },
+                setBrightnessKeys: { [weak self] enabled in
+                    guard let self else { return }
+                    self.keysEnabled = enabled
+                    if enabled {
+                        self.brightnessKeys.start()
+                    } else {
+                        self.queuedSteps = 0
+                        self.brightnessKeys.stop()
+                    }
+                    self.publishSettingsState()
+                },
                 setLoginEnabled: { [weak self] in self?.setLoginEnabled($0) },
                 selectDisplayMode: { [weak self] id, mode in
                     guard let self, let display = self.hiDPISnapshots.first(where: { $0.display.id == id }) else { return }
@@ -1615,6 +1682,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.displaysLoaded = hiDPILoaded
         state.displayModeBusy = hiDPIBusy || sceneModel.isApplying
         state.hardwareReading = ddcReading
+        state.keysEnabled = keysEnabled
+        state.keysActive = brightnessKeys.active
         // 复用后台读取的模式/DDC快照，窗口刷新不再访问慢速硬件接口。
         state.displays = hiDPISnapshots.map { snapshot in
             var details: [String] = []

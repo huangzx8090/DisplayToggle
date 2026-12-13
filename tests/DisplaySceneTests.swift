@@ -30,6 +30,29 @@ struct DisplaySceneTests {
         precondition(model.save(invalid) != nil && model.presets == [edited])
         print("PASS: 设备和 ICC 选择可持久化，重复名称和越界亮度不覆盖原预设")
 
+        let hardware = SceneHardware(vendor: 1, model: 2, serial: 0)
+        let port = SceneDevice(id: UUID(), name: external.name, hardware: hardware)
+        let twin = SceneDevice(id: UUID(), name: external.name, hardware: hardware)
+        let skip: (SceneDisplayTarget, SceneDevice) -> Bool = { _, _ in fatalError("不应询问") }
+        precondition(edited.resolved(on: [port, twin], confirm: skip) == edited)
+        precondition(edited.resolved(on: [port]) { _,_ in false } == edited)
+        let linked = edited.resolved(on: [port]) { _,_ in true }
+        precondition(linked.targets[0].id == port.id && linked.targets[0].ports == [external.id])
+        precondition(model.save(day) == nil)
+        precondition(model.rememberPorts(original: edited, resolved: linked) == nil)
+        let saved = DisplaySceneModel(preferences: preferences).presets
+        precondition(saved.count == 2 && saved.allSatisfy {
+            $0.resolved(on: [port], confirm: skip).targets[0].id == port.id
+        })
+        precondition(saved[0].targets[0].profile == edited.targets[0].profile)
+        let other = SceneDevice(id: UUID(), name: external.name, hardware: SceneHardware(vendor: 1, model: 3, serial: 0))
+        precondition(saved[0].resolved(on: [other], confirm: skip) == saved[0])
+        var two = edited
+        two.targets.append(SceneDisplayTarget(id: UUID(), name: external.name, brightness: 50))
+        precondition(two.resolved(on: [port], confirm: skip) == two)
+        precondition(model.remove(day.id) == nil)
+        print("PASS: 旧预设确认、跨接口复用、同名冲突和型号不符保护")
+
         var report = SceneApplyReport(name: night.name)
         report.record(nil, field: "色彩", display: external.name)
         report.record("已还原原亮度", field: "亮度", display: external.name)

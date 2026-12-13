@@ -41,6 +41,8 @@ struct DisplaySettingsState: Equatable {
     var displaysLoaded = false
     var displayModeBusy = false
     var hardwareReading = false
+    var keysEnabled = false
+    var keysActive = false
 
     var pose: LidPose { LidPose.resolve(angle: angle, isClosed: lidClosed) }
 
@@ -66,6 +68,7 @@ struct SettingsActions {
     let setAutoRestore: (Bool) -> Void
     let setKeepOnWhenClosed: (Bool) -> Void
     let setAutoTrueTone: (Bool) -> Void
+    let setBrightnessKeys: (Bool) -> Void
     let setLoginEnabled: (Bool) -> Void
     let selectDisplayMode: (UInt32, HiDPIMode) -> Void
     let setHardware: (UInt32, String, Double) -> Void

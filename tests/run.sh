@@ -27,3 +27,5 @@ swiftc LidGeometry.swift LidIllustration.swift tests/MacBookAssetTests.swift -o 
 "$TEST_DIR/macbook-asset-tests"
 swiftc DisplayScene.swift tests/DisplaySceneTests.swift -o "$TEST_DIR/display-scene-tests"
 "$TEST_DIR/display-scene-tests"
+swiftc BrightnessKeys.swift tests/BrightnessKeysTests.swift -o "$TEST_DIR/brightness-keys-tests"
+"$TEST_DIR/brightness-keys-tests"
