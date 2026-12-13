@@ -732,6 +732,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if keysEnabled && !brightnessKeys.active && CGPreflightListenEventAccess() {
+            brightnessKeys.start()
+            publishSettingsState()
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         brightnessKeys.stop()
         // 退出时把内屏恢复回来，避免留下"关着内屏又没人管"的黑屏状态。

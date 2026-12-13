@@ -1,4 +1,5 @@
 import AppKit
+import IOKit.hid
 
 enum BrightnessStep {
     static func decode(subtype: Int16, data: Int) -> Int? {
@@ -7,6 +8,15 @@ enum BrightnessStep {
         switch (data >> 16) & 0xffff {
         case 2: return 1
         case 3: return -1
+        default: return nil
+        }
+    }
+
+    static func hardware(page: UInt32, usage: UInt32) -> Int? {
+        guard page == 7 else { return nil }
+        switch usage {
+        case 58: return -1
+        case 59: return 1
         default: return nil
         }
     }
@@ -21,11 +31,21 @@ final class BrightnessKeys {
     var onStep: ((Int) -> Void)?
     private var localMonitor: Any?
     private var globalMonitor: Any?
-    var active: Bool { localMonitor != nil && globalMonitor != nil }
+    private var manager: IOHIDManager?
+    private var repeating: Timer?
+    private var held: Int?
+    private var lastHardwareTime = -Double.infinity
+    var active: Bool { manager != nil }
     private var hud: NSPanel?
     private var hide: DispatchWorkItem?
 
     func stop() {
+        cancelRepeat()
+        if let manager {
+            IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+            IOHIDManagerClose(manager, 0)
+            self.manager = nil
+        }
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
         localMonitor = nil
@@ -35,6 +55,7 @@ final class BrightnessKeys {
     func start() {
         guard !active else { return }
         stop()
+        if CGPreflightListenEventAccess() { installHardwareKeys() }
         // 系统媒体键可能直接派发给后台应用，也可能发往其他应用。两条路径都不吞键。
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: .systemDefined) { [weak self] event in
             self?.receive(event)
@@ -43,13 +64,83 @@ final class BrightnessKeys {
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .systemDefined) { [weak self] event in
             self?.receive(event)
         }
-        dtlog("brightness keys monitors installed=\(active)")
+        dtlog("brightness keys HID=\(active), input monitoring=\(CGPreflightListenEventAccess())")
+    }
+
+    private func installHardwareKeys() {
+        let manager = IOHIDManagerCreate(nil, 0)
+        // Magic Keyboard 蓝牙和 USB 的厂商编号不同。仅订阅键盘页上的 F1、F2。
+        let devices = [0x4c, 0x05ac].map {
+            ["VendorID": $0, "PrimaryUsagePage": 1, "PrimaryUsage": 6]
+        }
+        IOHIDManagerSetDeviceMatchingMultiple(manager, devices as CFArray)
+        let elements = [58, 59].map { ["ElementUsagePage": 7, "ElementUsage": $0] }
+        IOHIDManagerSetInputValueMatchingMultiple(manager, elements as CFArray)
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        IOHIDManagerRegisterInputValueCallback(manager, { context, result, _, value in
+            guard let context, result == kIOReturnSuccess else { return }
+            let element = IOHIDValueGetElement(value)
+            let device = IOHIDElementGetDevice(element)
+            guard (IOHIDDeviceGetProperty(device, "Built-In" as CFString) as? NSNumber)?.boolValue != true,
+                  let step = BrightnessStep.hardware(page: IOHIDElementGetUsagePage(element),
+                                                     usage: IOHIDElementGetUsage(element)) else { return }
+            let owner = Unmanaged<BrightnessKeys>.fromOpaque(context).takeUnretainedValue()
+            owner.hardwareKey(step, pressed: IOHIDValueGetIntegerValue(value) != 0)
+        }, context)
+        IOHIDManagerRegisterDeviceRemovalCallback(manager, { context, _, _, _ in
+            if let context { Unmanaged<BrightnessKeys>.fromOpaque(context).takeUnretainedValue().cancelRepeat() }
+        }, context)
+        IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+        let result = IOHIDManagerOpen(manager, 0)
+        guard result == kIOReturnSuccess else {
+            IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+            IOHIDManagerClose(manager, 0)
+            dtlog("brightness HID open failed=\(result)")
+            return
+        }
+        self.manager = manager
+    }
+
+    private func cancelRepeat() {
+        repeating?.invalidate()
+        repeating = nil
+        held = nil
+    }
+
+    private func hardwareKey(_ step: Int, pressed: Bool) {
+        if !pressed {
+            if held == step { cancelRepeat() }
+            return
+        }
+        let modifiers: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift, .maskSecondaryFn]
+        guard held != step, CGEventSource.flagsState(.combinedSessionState).intersection(modifiers).isEmpty else { return }
+        cancelRepeat()
+        held = step
+        lastHardwareTime = ProcessInfo.processInfo.systemUptime
+        dtlog("brightness key HID step=\(step)")
+        onStep?(step)
+        // 设备断开或漏收释放事件时也限制连续调节时长。
+        let timer = Timer(fire: Date().addingTimeInterval(0.45), interval: 0.16, repeats: true) { [weak self] timer in
+            guard let self, self.held == step, ProcessInfo.processInfo.systemUptime - self.lastHardwareTime < 4 else {
+                timer.invalidate()
+                self?.cancelRepeat()
+                return
+            }
+            self.onStep?(step)
+        }
+        repeating = timer
+        RunLoop.main.add(timer, forMode: .default)
     }
 
     private func receive(_ key: NSEvent) {
         guard key.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
               let step = BrightnessStep.decode(subtype: key.subtype.rawValue, data: key.data1) else { return }
-        onStep?(step)
+        // 同一按键有时还会产生系统媒体事件，等待 HID 到达后去重。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+            guard let self, self.localMonitor != nil, self.held == nil,
+                  ProcessInfo.processInfo.systemUptime - self.lastHardwareTime > 0.12 else { return }
+            self.onStep?(step)
+        }
     }
 
     func show(_ text: String, display: CGDirectDisplayID) {

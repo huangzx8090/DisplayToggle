@@ -5,6 +5,10 @@ func dtlog(_ value: String) {}
 @main
 struct BrightnessKeysTests {
     static func main() {
+        precondition(BrightnessStep.hardware(page: 7, usage: 58) == -1)
+        precondition(BrightnessStep.hardware(page: 7, usage: 59) == 1)
+        precondition(BrightnessStep.hardware(page: 7, usage: 60) == nil)
+        precondition(BrightnessStep.hardware(page: 12, usage: 58) == nil)
         precondition(BrightnessStep.decode(subtype: 8, data: 0x20a00) == 1)
         precondition(BrightnessStep.decode(subtype: 8, data: 0x30a01) == -1)
         precondition(BrightnessStep.decode(subtype: 8, data: 0x20b00) == nil)

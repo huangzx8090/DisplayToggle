@@ -238,7 +238,14 @@ private struct SettingsRootView: View {
                 value: binding(\.keysEnabled, model.actions.setBrightnessKeys))
             if model.state.keysEnabled && !model.state.keysActive {
                 HStack {
-                    Text("亮度键监听未启动。")
+                    Text("实体亮度键监听未启用，请允许屏衡使用输入监控。")
+                        .font(.callout)
+                    Button("打开输入监控") {
+                        _ = CGRequestListenEventAccess()
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
                     Button("重试") { model.actions.setBrightnessKeys(true) }
                 }
             }
