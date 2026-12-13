@@ -36,6 +36,9 @@ struct ModeCatalogTests {
         check(!mode(12, 1920, 1080, 59.94).matches(mode(13, 1920, 1080, 60)), "区分 59.94 Hz 与 60 Hz")
         check(!mode(12, 1920, 1080, 59.94).matches(mode(12, 1920, 1080, 60)), "模式编号复用时仍检查刷新率")
         check(!mode(12, 1920, 1080, 59.94, approximate: true).matches(mode(13, 1920, 1080, 60)), "不同编号的相邻刷新率不可混同")
+        let scaled = ModeCatalog.group([mode(30, 1920, 1080, 200), mode(31, 1920, 1080, 144, depth: 10)],
+                                       current: mode(32, 2560, 1440, 144, 1))
+        check(scaled.hiDPI.first?.refresh == 144, "切换到 HiDPI 优先保留刷新率，即使色深不同")
         let portrait = mode(20, 1440, 2560, 60)
         let portraitGroups = ModeCatalog.group([portrait, mode(21, 1080, 1920, 60)], current: portrait)
         check(portraitGroups.hiDPI.count == 2, "支持竖屏模式")

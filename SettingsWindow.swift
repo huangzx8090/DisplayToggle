@@ -233,6 +233,22 @@ private struct SettingsRootView: View {
 
     private var externalPage: some View {
         VStack(alignment: .leading, spacing: 20) {
+            SettingsToggle(title: "用亮度键调节外接主屏",
+                detail: "内屏关闭时，按亮度键每次调节 5%，最低 10%。长按可连续调节。需支持 DDC/CI。",
+                value: binding(\.keysEnabled, model.actions.setBrightnessKeys))
+            if model.state.keysEnabled && !model.state.keysActive {
+                HStack {
+                    Text("实体亮度键监听未启用，请允许屏衡使用输入监控。")
+                        .font(.callout)
+                    Button("打开输入监控") {
+                        _ = CGRequestListenEventAccess()
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    Button("重试") { model.actions.setBrightnessKeys(true) }
+                }
+            }
             if model.state.displays.isEmpty {
                 VStack(spacing: 14) {
                     Image(systemName: "display")
@@ -270,6 +286,10 @@ private struct SettingsRootView: View {
                             modeMenu("刷新率", modes: display.refreshRates, display: display)
                         }
                         .disabled(display.restriction != nil || model.state.displayModeBusy)
+                        if display.refreshRates.contains(where: \.refreshApproximate) {
+                            Text("系统设置可能只显示部分档位。可在上方「刷新率」中预览，标有「约」的档位以切换结果为准。")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
                         if let restriction = display.restriction {
                             Label(restriction, systemImage: "info.circle")
                                 .font(.callout)

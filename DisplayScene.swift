@@ -13,6 +13,18 @@ enum SceneColorProfile: Codable, Hashable {
     }
 }
 
+struct SceneHardware: Codable, Equatable {
+    let vendor: UInt32
+    let model: UInt32
+    let serial: UInt32
+}
+
+struct SceneDevice {
+    let id: UUID
+    let name: String
+    let hardware: SceneHardware?
+}
+
 struct SceneDisplaySettings: Identifiable {
     let id: UUID
     let name: String
@@ -20,14 +32,17 @@ struct SceneDisplaySettings: Identifiable {
     let brightness: Int?
     let profile: SceneColorProfile?
     let profiles: [SceneColorProfile]
+    var hardware: SceneHardware? = nil
+    var device: SceneDevice { SceneDevice(id: id, name: name, hardware: hardware) }
 }
 
 struct SceneDisplayTarget: Codable, Equatable, Identifiable {
-    // 显示器编号可能在重新接线后改变，预设用系统生成的设备 UUID 匹配。
-    let id: UUID
+    var id: UUID
     let name: String
     var brightness: Int?
     var profile: SceneColorProfile?
+    var hardware: SceneHardware?
+    var ports: [UUID]?
 
     static let brightnessRange = 10...100
 
@@ -50,6 +65,37 @@ struct DisplayScene: Codable, Equatable, Identifiable {
     }
 }
 
+extension DisplayScene {
+    // 先保留精确匹配。候选必须双向唯一，防止两个旧目标同时写入同一块屏。
+    func resolved(on devices: [SceneDevice], confirm: (SceneDisplayTarget, SceneDevice) -> Bool) -> DisplayScene {
+        var result = self
+        let candidates = targets.map { target -> [SceneDevice] in
+            if let exact = devices.first(where: { $0.id == target.id }) { return [exact] }
+            let known = devices.filter { target.ports?.contains($0.id) == true }
+            if !known.isEmpty { return known }
+            return devices.filter { device in
+                guard let hardware = device.hardware, hardware.vendor != 0, hardware.model != 0,
+                      device.name == target.name, !device.name.isEmpty else { return false }
+                return target.hardware == nil || target.hardware == hardware
+            }
+        }
+        for (index, target) in targets.enumerated() {
+            guard candidates[index].count == 1, let device = candidates[index].first else { continue }
+            if device.id != target.id {
+                guard !targets.contains(where: { $0.id == device.id }),
+                      candidates.filter({ $0.contains(where: { $0.id == device.id }) }).count == 1 else { continue }
+                let known = target.ports?.contains(device.id) == true
+                if !known && (target.hardware == nil || device.hardware?.serial == 0) &&
+                    !confirm(target, device) { continue }
+                result.targets[index].ports = Array(Set((target.ports ?? []) + [target.id])).filter { $0 != device.id }
+                result.targets[index].id = device.id
+            }
+            result.targets[index].hardware = device.hardware ?? target.hardware
+        }
+        return result
+    }
+}
+
 enum SceneTemplate {
     case current, day, night
 
@@ -66,7 +112,7 @@ enum SceneTemplate {
                 .map { recommendedBrightness ?? $0 }
                 .flatMap { SceneDisplayTarget.brightnessRange.contains($0) ? $0 : nil }
             return SceneDisplayTarget(id: display.id, name: display.name, brightness: brightness,
-                                      profile: display.profile)
+                                      profile: display.profile, hardware: display.hardware)
         }
         return DisplayScene(name: name, targets: targets)
     }
@@ -135,6 +181,23 @@ final class DisplaySceneModel: ObservableObject {
     func remove(_ id: UUID) -> String? {
         guard !isApplying else { return "请等待当前预设应用完成。" }
         return write(presets.filter { $0.id != id })
+    }
+
+    // 同一台屏的所有预设共用已确认的接口，保留原 UUID 和各自的亮度、色彩。
+    func rememberPorts(original: DisplayScene, resolved: DisplayScene) -> String? {
+        var updated = presets
+        for (old, new) in zip(original.targets, resolved.targets) where old != new {
+            for i in updated.indices {
+                guard let j = updated[i].targets.firstIndex(where: { $0.id == old.id }),
+                      !updated[i].targets.contains(where: { $0.id == new.id && new.id != old.id }) else { continue }
+                updated[i].targets[j].hardware = new.hardware
+                if old.id != new.id {
+                    let previous = updated[i].targets[j].ports ?? []
+                    updated[i].targets[j].ports = Array(Set(previous + [new.id])).sorted { $0.uuidString < $1.uuidString }
+                }
+            }
+        }
+        return updated == presets ? nil : write(updated)
     }
 
     private func write(_ updated: [DisplayScene]) -> String? {

@@ -1,5 +1,15 @@
 import SwiftUI
 
+func confirmSceneDevice(_ target: SceneDisplayTarget, _ device: SceneDevice) -> Bool {
+    let alert = NSAlert()
+    alert.messageText = "这是预设中的「\(target.name)」吗？"
+    alert.informativeText = "当前接口的设备标识不同，无法用序列号确认。若只是更换了接口，可关联当前「\(device.name)」，保留原有亮度和色彩选项。"
+    alert.addButton(withTitle: "关联此接口")
+    alert.addButton(withTitle: "跳过").keyEquivalent = "\u{1b}"
+    NSApp.activate(ignoringOtherApps: true)
+    return alert.runModal() == .alertFirstButtonReturn
+}
+
 private typealias SceneViewState<Value> = SwiftUI.State<Value>
 
 struct SceneSettingsActions {
@@ -173,9 +183,10 @@ struct SceneSettingsView: View {
             }
             var draft = preset ?? template.draft(from: displays)
             if preset != nil {
+                draft = draft.resolved(on: displays.map(\.device), confirm: confirmSceneDevice)
                 let existing = Set(draft.targets.map(\.id))
                 draft.targets += displays.filter { !existing.contains($0.id) }.map {
-                    SceneDisplayTarget(id: $0.id, name: $0.name)
+                    SceneDisplayTarget(id: $0.id, name: $0.name, hardware: $0.hardware)
                 }
             }
             editor = SceneEditorSession(draft: draft, displays: displays, isNew: preset == nil)

@@ -54,9 +54,11 @@ enum ModeCatalog {
             if leftCurrent != rightCurrent { return leftCurrent }
             let leftDepth = left.depth == current.depth ? 0 : 1
             let rightDepth = right.depth == current.depth ? 0 : 1
-            if leftDepth != rightDepth { return leftDepth < rightDepth }
             let leftDiff = abs(left.refresh - current.refresh)
             let rightDiff = abs(right.refresh - current.refresh)
+            // 切换缩放时，先保留现有刷新率，再比较色深。
+            if current.refresh > 0, (leftDiff < 0.01) != (rightDiff < 0.01) { return leftDiff < 0.01 }
+            if leftDepth != rightDepth { return leftDepth < rightDepth }
             if abs(leftDiff - rightDiff) > 0.001 { return leftDiff < rightDiff }
             if left.refreshApproximate != right.refreshApproximate { return !left.refreshApproximate }
             return left.number < right.number

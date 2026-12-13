@@ -25,6 +25,34 @@ enum DDCPreview {
               let before = DDCService.readOne(display, feature: feature) else {
             return .failure("无法读取该显示器的硬件控制")
         }
+        return begin(display: display, feature: feature, percent: percent, before: before)
+    }
+
+    // 快捷键只做限幅的相对调整。保留独立还原进程，读回值与目标完全一致后才提交。
+    static func stepBrightness(_ display: HiDPIDisplay, steps: Int) -> DDCReading? {
+        guard let before = DDCService.readOne(display, feature: .brightness),
+              display.isAvailable, CGDisplayIsActive(display.id) != 0,
+              CGDisplayIsAsleep(display.id) == 0, CGDisplayIsInMirrorSet(display.id) == 0,
+              !DisplayService.isBuiltinActive() else { return nil }
+        let percent = BrightnessStep.target(current: before.percent, steps: steps)
+        switch begin(display: display, feature: .brightness, percent: percent, before: before) {
+        case .unchanged(let value): return value
+        case .failure(let message):
+            dtlog("brightness key failed: \(message)")
+            return nil
+        case .preview(let url, let transaction, let actual):
+            guard display.isAvailable, actual.maximum == before.maximum,
+                  actual.current == UInt16((Double(before.maximum) * percent / 100).rounded()),
+                  confirm(url, transaction: transaction) else {
+                restoreNow(url, transaction: transaction)
+                return nil
+            }
+            return actual
+        }
+    }
+
+    private static func begin(display: HiDPIDisplay, feature: DDCFeature, percent: Double,
+                              before: DDCReading) -> DDCPreviewResult {
         if UInt16((Double(before.maximum) * percent / 100).rounded()) == before.current {
             return .unchanged(before)
         }
@@ -123,6 +151,7 @@ enum DDCPreview {
               current.current == transaction.original, current.maximum == transaction.maximum else { exit(1) }
         FileHandle.standardOutput.write(Data("READY\n".utf8))
         while ProcessInfo.processInfo.systemUptime < transaction.deadlineUptime {
+            if !FileManager.default.fileExists(atPath: url.path) { exit(0) }
             Thread.sleep(forTimeInterval: min(0.5, max(0.01, transaction.deadlineUptime - ProcessInfo.processInfo.systemUptime)))
         }
         let result = restoreNow(url, transaction: transaction)

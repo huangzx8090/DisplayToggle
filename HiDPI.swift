@@ -294,13 +294,21 @@ enum HiDPIService {
                 _ = restoreNow(url, transaction: transaction)
                 return .failure(error)
             }
-            Thread.sleep(forTimeInterval: 0.25)
-            let after = modes(for: display)
-            guard let actual = current(for: display, in: after), actual.matches(target) else {
-                _ = restoreNow(url, transaction: transaction)
-                return .failure("系统没有切换到所选模式，已尝试恢复原设置。")
+            // 刷新率切换时回读可能短暂保留旧值，等系统模式和渲染倍率同时稳定。
+            var verified = false
+            for _ in 0..<6 {
+                Thread.sleep(forTimeInterval: 0.2)
+                guard display.isAvailable, ProcessInfo.processInfo.systemUptime < transaction.deadlineUptime else { break }
+                if current(for: display, in: modes(for: display))?.matches(target) == true {
+                    verified = true
+                    break
+                }
             }
-            dtlog("hidpi preview id=\(display.id) \(original.width)x\(original.height) -> \(target.width)x\(target.height) density=\(target.density)")
+            guard verified else {
+                let issue = restoreNow(url, transaction: transaction)
+                return .failure("未能确认 \(target.title)。" + (issue.map { "还原检查：\($0)" } ?? "已恢复原模式。"))
+            }
+            dtlog("hidpi preview id=\(display.id) \(original.title) -> \(target.title) density=\(target.density)")
             return .preview(url, transaction)
         } catch {
             try? FileManager.default.removeItem(at: url)
