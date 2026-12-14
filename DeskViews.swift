@@ -70,7 +70,9 @@ struct ScreenMap: View {
                     )
                     .monospacedDigit().foregroundStyle(.secondary)
                 }
-                Spacer().frame(height: 6)
+                if screens.count > 1 {
+                    Text("白线标记主屏，点按屏幕可移入鼠标。").font(.callout).foregroundStyle(.secondary)
+                }
                 Button {
                     if let url = URL(string: "x-apple.systempreferences:com.apple.Displays-Settings.extension") {
                         NSWorkspace.shared.open(url)
@@ -104,7 +106,7 @@ struct ScreenMap: View {
                             x: w / 2 + (f.midX - union.midX) * scale, y: h / 2 - (f.midY - union.midY) * scale - 3)
                 }
             }
-        }.frame(height: 198)
+        }.frame(height: 164)
             .background(
                 LinearGradient(
                     colors: [Color(white: 0.979), Color(red: 0.91, green: 0.94, blue: 1)], startPoint: .leading,
@@ -130,18 +132,71 @@ struct DeskHome: View {
     @ObservedObject var model: DisplaySettingsModel
     @ObservedObject var desk: DeskCoordinator
     @ObservedObject var scenes: DisplaySceneModel
-    let edit: () -> Void
+    let policy: () -> Void
+    let external: () -> Void
+    let edit: (Bool) -> Void
+
     var body: some View {
+        let state = model.state
         VStack(alignment: .leading, spacing: 17) {
             ScreenMap()
-            HStack {
-                Text("常用场景").font(.title3.bold())
-                Spacer()
-                Button("管理场景", action: edit).buttonStyle(.link)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label(state.builtinActive ? "内屏已开启" : "内屏已关闭", systemImage: "laptopcomputer")
+                        .font(.headline)
+                    Spacer()
+                    Button("设置切换方式", action: policy).buttonStyle(.link)
+                    Button(state.builtinActive ? "关闭内屏" : "打开内屏") {
+                        model.actions.setBuiltin(!state.builtinActive)
+                    }.disabled(!state.canToggleBuiltin)
+                }
+                Text(state.policySummary)
+                Text(state.builtinHint).font(.callout).foregroundStyle(.secondary)
             }
-            if scenes.presets.isEmpty {
-                Button("从当前桌面创建场景", action: edit).buttonStyle(.borderedProminent)
-            } else {
+            Divider()
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label("外接显示器", systemImage: "display").font(.headline)
+                    Spacer()
+                    if state.displays.isEmpty && state.externalCount > 0 && state.displaysLoaded {
+                        Button("重新读取", action: model.actions.refreshDisplays).disabled(state.hardwareReading)
+                    }
+                    Button("分辨率与刷新率", action: external).buttonStyle(.link)
+                }
+                if state.displays.isEmpty {
+                    Text(state.externalHint).foregroundStyle(.secondary)
+                }
+                ForEach(state.displays) { display in
+                    HStack {
+                        Text(display.name).lineLimit(1)
+                        Spacer()
+                        Text(display.current.title).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    if let brightness = display.hardware.first(where: { $0.id == DDCFeature.brightness.rawValue }) {
+                        HardwareSliderRow(control: brightness, busy: display.hardwareBusy) { value in
+                            model.actions.setHardware(display.id, brightness.id, value)
+                        }
+                    } else {
+                        Text(display.hardwareMessage ?? "未读到亮度，请检查显示器的 DDC/CI 设置。")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Divider()
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("常用场景", systemImage: "rectangle.on.rectangle").font(.headline)
+                    Text(scenes.presets.isEmpty ? "保存当前亮度和色彩，下次一键切换。" : "点按场景即可应用。")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(scenes.presets.isEmpty ? "日间与夜间模板" : "管理场景") { edit(false) }.buttonStyle(.link)
+                if scenes.presets.isEmpty {
+                    Button("从当前显示新建") { edit(true) }
+                        .buttonStyle(.borderedProminent).disabled(scenes.isApplying)
+                }
+            }
+            if !scenes.presets.isEmpty {
                 LazyVGrid(
                     columns: Array(
                         repeating: GridItem(.flexible(), spacing: 12), count: min(2, scenes.presets.count)),
@@ -306,48 +361,72 @@ struct QuickDesk: View {
     @ObservedObject var scenes: DisplaySceneModel
     let settings: () -> Void
     let apply: (UUID) -> Void
+    private func hasRateChoice(_ display: SettingsDisplay) -> Bool {
+        display.restriction == nil && display.refreshRates.contains { !$0.matches(display.current) }
+    }
+
+    private var displayListHeight: CGFloat {
+        let height = model.state.displays.reduce(CGFloat.zero) { total, display in
+            let messages = [display.hardwareMessage, display.restriction].compactMap { $0 }.count
+            return total + 82 + CGFloat(58 * display.hardware.count + 32 * messages)
+                + (hasRateChoice(display) ? 38 : 0)
+        }
+        return min(245, height)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Label("屏衡", systemImage: "display.2").font(.title3.bold())
                 Spacer()
-                Button(action: settings) { Image(systemName: "gearshape") }.help("设置").buttonStyle(.plain)
+                Button(action: settings) { Label("设置…", systemImage: "gearshape") }.buttonStyle(.link)
             }
             Toggle(
                 "MacBook 内屏",
                 isOn: Binding(get: { model.state.builtinActive }, set: model.actions.setBuiltin)
             )
             .toggleStyle(.switch).disabled(!model.state.canToggleBuiltin)
-            if !model.state.displays.isEmpty {
+            Text(model.state.builtinHint).font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if model.state.displays.isEmpty {
+                Text(model.state.externalHint).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(model.state.displays) { display in
                             Divider()
                             Text(display.name).font(.headline)
                             Text(display.current.title).foregroundStyle(.secondary)
+                            if let message = display.hardwareMessage {
+                                Text(message).font(.callout).foregroundStyle(.secondary)
+                            }
+                            if let reason = display.restriction {
+                                Text(reason).font(.callout).foregroundStyle(.secondary)
+                            }
                             ForEach(display.hardware) { control in
                                 HardwareSliderRow(control: control, busy: display.hardwareBusy) { value in
                                     model.actions.setHardware(display.id, control.id, value)
                                 }
                             }
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack {
-                                    ForEach(display.refreshRates.indices, id: \.self) { index in
-                                        let mode = display.refreshRates[index]
-                                        Button(mode.refreshTitle) {
-                                            model.actions.selectDisplayMode(display.id, mode)
+                            if hasRateChoice(display) {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack {
+                                        ForEach(display.refreshRates.indices, id: \.self) { index in
+                                            let mode = display.refreshRates[index]
+                                            Button(mode.refreshTitle) {
+                                                model.actions.selectDisplayMode(display.id, mode)
+                                            }
+                                            .disabled(
+                                                mode.matches(display.current) || display.restriction != nil
+                                                    || model.state.displayModeBusy)
                                         }
-                                        .disabled(
-                                            mode.matches(display.current) || display.restriction != nil
-                                                || model.state.displayModeBusy)
                                     }
                                 }
                             }
                         }
                     }
-                }.frame(
-                    height: min(
-                        270, CGFloat(model.state.displays.reduce(0) { $0 + 116 + 58 * $1.hardware.count })))
+                }.frame(height: displayListHeight)
             }
             Divider()
             if !scenes.presets.isEmpty {
@@ -364,11 +443,9 @@ struct QuickDesk: View {
                 }
             }
             HStack {
-                Button("找回窗口") { desk.windows(lostOnly: true) }
-                Button("打开内屏") { model.actions.setBuiltin(true) }.disabled(
-                    model.state.builtinActive || !model.state.canToggleBuiltin)
+                Button("找回屏外窗口") { desk.windows(lostOnly: true) }
                 Spacer()
-                Button("设置…", action: settings)
+                Text("右键图标查看全部操作").font(.caption).foregroundStyle(.secondary)
             }
         }.padding(18).frame(width: 340).background(Color.white).tint(.deskTint).environment(\.colorScheme, .light)
     }

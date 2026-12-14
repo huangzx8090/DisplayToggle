@@ -30,6 +30,7 @@ struct SceneSettingsView: View {
     @ObservedObject var model: DisplaySceneModel
     let actions: SceneSettingsActions
     @ObservedObject var desk: DeskCoordinator
+    @Binding var createScene: Bool
     @SceneViewState<SceneEditorSession?> private var editor: SceneEditorSession? = nil
     @SceneViewState<DisplayScene?> private var deleting: DisplayScene? = nil
     @SceneViewState<Bool> private var reading = false
@@ -92,6 +93,11 @@ struct SceneSettingsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
             }
+        }
+        .onAppear {
+            guard createScene else { return }
+            createScene = false
+            if !model.isApplying { openEditor(template: .current) }
         }
         .sheet(item: $editor) { session in
             SceneEditor(session: session, desk:desk) { draft in

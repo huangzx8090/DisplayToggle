@@ -37,7 +37,17 @@ struct SettingsStateTests {
                near(LidGeometry.rotation(for: 220), LidGeometry.rotation(for: 180)), "模型旋转限制在物理角度范围")
 
         var state = DisplaySettingsState()
+        expect(!state.canToggleBuiltin && state.builtinHint.contains("接上外屏"), "单屏时提示如何安全关屏")
+        state.angleThreshold = 115
+        expect(state.policySummary.contains("115°") && state.policySummary.contains("110°"), "切换提示跟随角度设置和回差")
+        state.externalMode = .manual
+        expect(state.policySummary.contains("手动"), "手动模式不显示角度规则")
+        state.externalMode = .externalOnly
+        expect(state.policySummary.contains("自动关闭"), "仅外屏模式解释自动关屏")
         state.externalCount = 1
+        expect(state.builtinHint.contains("唤醒") && state.externalHint.contains("正在读取"), "已连接时区分尚未出画与正在读取")
+        state.displaysLoaded = true
+        expect(state.externalHint.contains("重新读取"), "读取失败时提供下一步操作")
         expect(!state.canToggleBuiltin, "在线但没有出画的外屏不能让设置窗口关闭内屏")
         state.activeExternalCount = 1
         expect(state.canToggleBuiltin, "有可用外屏画面时允许手动关闭")
