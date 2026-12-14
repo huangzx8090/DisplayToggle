@@ -25,8 +25,8 @@ struct LidPose: Equatable {
 }
 
 enum LidGeometry {
-    // 由原模型屏幕平面的方向测得，而非将原始打开姿态误当成 90°。
-    static let restAngle = 109.90796
+    // Blender 中上盖竖直建模，局部原点位于铰链。
+    static let restAngle = 90.0
 
     static func rotation(for angle: Double) -> Double {
         let clamped = angle.isFinite ? max(0, min(180, angle)) : 90
