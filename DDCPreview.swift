@@ -28,22 +28,20 @@ enum DDCPreview {
         return begin(display: display, feature: feature, percent: percent, before: before)
     }
 
-    // 快捷键只做限幅的相对调整。保留独立还原进程，读回值与目标完全一致后才提交。
-    static func stepBrightness(_ display: HiDPIDisplay, steps: Int) -> DDCReading? {
+    // 同一次连按在还原进程保护下合并写入，避免为每个重复事件创建进程。
+    static func stepBrightness(_ display: HiDPIDisplay, externalOnly: Bool, burst: BrightnessBurst) -> DDCReading? {
         guard let before = DDCService.readOne(display, feature: .brightness),
               display.isAvailable, CGDisplayIsActive(display.id) != 0,
               CGDisplayIsAsleep(display.id) == 0, CGDisplayIsInMirrorSet(display.id) == 0,
-              !DisplayService.isBuiltinActive() else { return nil }
-        let percent = BrightnessStep.target(current: before.percent, steps: steps)
-        switch begin(display: display, feature: .brightness, percent: percent, before: before) {
+              (!externalOnly || !DisplayService.isBuiltinActive()) else { return nil }
+        let percent = burst.current
+        switch begin(display: display, feature: .brightness, percent: percent, before: before, burst:burst) {
         case .unchanged(let value): return value
         case .failure(let message):
             dtlog("brightness key failed: \(message)")
             return nil
         case .preview(let url, let transaction, let actual):
-            guard display.isAvailable, actual.maximum == before.maximum,
-                  actual.current == UInt16((Double(before.maximum) * percent / 100).rounded()),
-                  confirm(url, transaction: transaction) else {
+            guard display.isAvailable, confirm(url, transaction: transaction) else {
                 restoreNow(url, transaction: transaction)
                 return nil
             }
@@ -52,7 +50,7 @@ enum DDCPreview {
     }
 
     private static func begin(display: HiDPIDisplay, feature: DDCFeature, percent: Double,
-                              before: DDCReading) -> DDCPreviewResult {
+                              before: DDCReading, burst: BrightnessBurst? = nil) -> DDCPreviewResult {
         if UInt16((Double(before.maximum) * percent / 100).rounded()) == before.current {
             return .unchanged(before)
         }
@@ -72,6 +70,9 @@ enum DDCPreview {
             ) {
                 guard ProcessInfo.processInfo.systemUptime < transaction.deadlineUptime else {
                     return .failure(DDCError(message: "自动还原保护已超时，未调整硬件设置"))
+                }
+                if let burst {
+                    return DDCService.writeBurst(display, initial:before, burst:burst, deadline:transaction.deadlineUptime)
                 }
                 return DDCService.set(display, feature: feature, percent: percent, protectedPreview: true)
             }

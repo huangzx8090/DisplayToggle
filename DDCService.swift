@@ -115,10 +115,11 @@ enum DDCService {
         return display.isAvailable && services.count == 1 ? services[0] : nil
     }
 
-    private static func read(_ service: CFTypeRef, feature: DDCFeature) -> DDCReading? {
+    private static func read(_ service: CFTypeRef, feature: DDCFeature, code: UInt8? = nil) -> DDCReading? {
+        let opcode = code ?? feature.code
         guard let writeDDC, let readDDC else { return nil }
         for _ in 0..<4 {
-            var packet = DDCProtocol.getPacket(feature.code)
+            var packet = DDCProtocol.getPacket(opcode)
             var writesOK = true
             for _ in 0..<2 {
                 let result = packet.withUnsafeMutableBytes {
@@ -133,7 +134,7 @@ enum DDCService {
                 readDDC(service, 0x37, 0, $0.baseAddress, UInt32($0.count))
             }
             guard writesOK && result == 0,
-                  let value = DDCProtocol.parse(response, code: feature.code) else {
+                  let value = DDCProtocol.parse(response, code: opcode) else {
                 usleep(100_000)
                 continue
             }
@@ -142,9 +143,9 @@ enum DDCService {
         return nil
     }
 
-    private static func write(_ service: CFTypeRef, feature: DDCFeature, value: UInt16) -> Bool {
+    private static func write(_ service: CFTypeRef, feature: DDCFeature, value: UInt16, code: UInt8? = nil) -> Bool {
         guard let writeDDC else { return false }
-        var packet = DDCProtocol.setPacket(feature.code, value: value)
+        var packet = DDCProtocol.setPacket(code ?? feature.code, value: value)
         var success = true
         for _ in 0..<2 {
             let result = packet.withUnsafeMutableBytes {
@@ -156,6 +157,54 @@ enum DDCService {
         return success
     }
     #endif
+
+    static func writeBurst(_ display: HiDPIDisplay, initial: DDCReading, burst: BrightnessBurst,
+                           deadline: TimeInterval) -> Result<DDCReading, DDCError> {
+        #if arch(arm64)
+        guard let service = resolve(display), initial.maximum > 0 else {
+            return .failure(DDCError(message: "未找到原显示器"))
+        }
+        var verified = initial
+        // 还原进程已核实原始值。先写最新目标，按键仍在变化时复用同一条 DDC 通道。
+        for _ in 0..<12 {
+            guard display.isAvailable, CGDisplayIsActive(display.id) != 0,
+                  CGDisplayIsAsleep(display.id) == 0, CGDisplayIsInMirrorSet(display.id) == 0,
+                  ProcessInfo.processInfo.systemUptime + 2 < deadline else { break }
+            let target = burst.current
+            let raw = UInt16((Double(initial.maximum)*target/100).rounded())
+            if verified.current == raw { return .success(verified) }
+            _ = write(service,feature:.brightness,value:raw)
+            usleep(70_000)
+            var value = read(service,feature:.brightness)
+            if value?.current != raw {
+                usleep(160_000)
+                value = read(service,feature:.brightness)
+            }
+            guard let value, value.maximum == initial.maximum, value.current == raw else { break }
+            verified = value
+            if burst.current == target { return .success(value) }
+        }
+        return .failure(DDCError(message:"亮度未确认，正在还原"))
+        #else
+        return .failure(DDCError(message:"此平台不支持 DDC"))
+        #endif
+    }
+
+    static func deviceCommand(_ display: HiDPIDisplay, source: UInt16?) -> String {
+        #if arch(arm64)
+        let opcode: UInt8 = source == nil ? 0xd6 : 0x60
+        guard display.isAvailable, CGDisplayIsInMirrorSet(display.id) == 0,
+              HiDPIService.hasSafeBackup(excluding:display) else { return "请先点亮另一块独立屏幕" }
+        guard let service = resolve(display),
+              let before = read(service,feature:.volume,code:opcode) else { return "未能读取该控制，未发送命令" }
+        let value = source ?? 2
+        guard value <= before.maximum, display.isAvailable, HiDPIService.hasSafeBackup(excluding:display),
+              write(service,feature:.volume,value:value,code:opcode) else { return "屏幕不可用或未确认发送" }
+        return "已发送请求，请在显示器上确认。可通过显示器实体按键恢复。"
+        #else
+        return "此平台不支持 DDC"
+        #endif
+    }
 
     static func readAll(_ display: HiDPIDisplay) -> [DDCReading] {
         #if arch(arm64)

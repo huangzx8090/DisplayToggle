@@ -43,13 +43,15 @@ struct SceneDisplayTarget: Codable, Equatable, Identifiable {
     var profile: SceneColorProfile?
     var hardware: SceneHardware?
     var ports: [UUID]?
+    var mode: HiDPIMode?
+    var origin: ScreenOrigin?
 
     static let brightnessRange = 10...100
 
-    var isEmpty: Bool { brightness == nil && profile == nil }
+    var isEmpty: Bool { brightness == nil && profile == nil && mode == nil && origin == nil }
 
     var description: String {
-        [brightness.map { "\($0)%" }, profile?.name].compactMap { $0 }.joined(separator: "，")
+        [brightness.map { "\($0)%" }, profile?.name, mode?.title, origin.map { $0.x == 0 && $0.y == 0 ? "主屏" : "排列" }].compactMap { $0 }.joined(separator: "，")
     }
 }
 
@@ -57,6 +59,7 @@ struct DisplayScene: Codable, Equatable, Identifiable {
     let id: UUID
     var name: String
     var targets: [SceneDisplayTarget]
+    var options: DeskOptions?
 
     init(id: UUID = UUID(), name: String, targets: [SceneDisplayTarget]) {
         self.id = id
@@ -163,7 +166,7 @@ final class DisplaySceneModel: ObservableObject {
             $0.id != scene.id && $0.name.localizedCaseInsensitiveCompare(scene.name) == .orderedSame
         }) else { return "这个名称已用于其他预设。" }
         scene.targets.removeAll(where: \.isEmpty)
-        guard !scene.targets.isEmpty else { return "至少选择一项要保存的亮度或色彩设置。" }
+        guard !scene.targets.isEmpty || scene.options?.isEmpty == false else { return "至少选择一项要保存的设置。" }
         guard Set(scene.targets.map(\.id)).count == scene.targets.count,
               scene.targets.allSatisfy({
                   $0.brightness.map(SceneDisplayTarget.brightnessRange.contains) ?? true
@@ -198,6 +201,11 @@ final class DisplaySceneModel: ObservableObject {
             }
         }
         return updated == presets ? nil : write(updated)
+    }
+
+    func restore(_ backup: DeskBackup) -> String? {
+        guard !isApplying, backup.valid() else { return "备份无效或正在应用场景" }
+        return write(backup.scenes)
     }
 
     private func write(_ updated: [DisplayScene]) -> String? {

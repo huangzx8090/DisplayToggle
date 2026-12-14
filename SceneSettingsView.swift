@@ -29,6 +29,7 @@ private struct SceneEditorSession: Identifiable {
 struct SceneSettingsView: View {
     @ObservedObject var model: DisplaySceneModel
     let actions: SceneSettingsActions
+    @ObservedObject var desk: DeskCoordinator
     @SceneViewState<SceneEditorSession?> private var editor: SceneEditorSession? = nil
     @SceneViewState<DisplayScene?> private var deleting: DisplayScene? = nil
     @SceneViewState<Bool> private var reading = false
@@ -93,7 +94,7 @@ struct SceneSettingsView: View {
             }
         }
         .sheet(item: $editor) { session in
-            SceneEditor(session: session) { draft in
+            SceneEditor(session: session, desk:desk) { draft in
                 if let error = model.save(draft) { return error }
                 actions.didEdit()
                 return nil
@@ -142,6 +143,9 @@ struct SceneSettingsView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
                 Text(preset.name).font(.headline)
+                if let options = preset.options {
+                    Text(options.summary).font(.callout).foregroundStyle(.secondary)
+                }
                 ForEach(preset.targets) { display in
                     Text("\(display.name)  \(display.description)")
                         .foregroundStyle(.secondary)
@@ -175,13 +179,21 @@ struct SceneSettingsView: View {
         reading = true
         message = nil
         Task { @MainActor in
-            let displays = await actions.readDisplays().filter { $0.brightness != nil || $0.profile != nil }
+            let displays = await actions.readDisplays()
             reading = false
             if preset == nil && displays.isEmpty {
                 message = "未读到可保存的设置。请唤醒或连接显示器后重试。"
                 return
             }
             var draft = preset ?? template.draft(from: displays)
+            if preset == nil {
+                let name = draft.name
+                var n = 2
+                while model.presets.contains(where: { $0.name == draft.name }) {
+                    draft.name = "\(name) \(n)"
+                    n += 1
+                }
+            }
             if preset != nil {
                 draft = draft.resolved(on: displays.map(\.device), confirm: confirmSceneDevice)
                 let existing = Set(draft.targets.map(\.id))
@@ -196,13 +208,15 @@ struct SceneSettingsView: View {
 
 private struct SceneEditor: View {
     let session: SceneEditorSession
+    let desk: DeskCoordinator
     let save: (DisplayScene) -> String?
     @Environment(\.dismiss) private var dismiss
     @SceneViewState<DisplayScene> private var draft: DisplayScene
     @SceneViewState<String?> private var error: String? = nil
 
-    init(session: SceneEditorSession, save: @escaping (DisplayScene) -> String?) {
+    init(session: SceneEditorSession, desk: DeskCoordinator, save: @escaping (DisplayScene) -> String?) {
         self.session = session
+        self.desk = desk
         self.save = save
         _draft = SceneViewState(wrappedValue: session.draft)
     }
@@ -214,6 +228,8 @@ private struct SceneEditor: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {
+                    SceneExtras(desk:desk,draft:$draft,options:draft.options ?? DeskOptions())
+                    Divider()
                     ForEach($draft.targets) { $target in
                         if let display = session.displays.first(where: { $0.id == target.id }) {
                             deviceEditor($target, display: display)
@@ -228,6 +244,8 @@ private struct SceneEditor: View {
                                     // 保留行绑定，保存时过滤掉未选择任何设置的显示器。
                                     target.brightness = nil
                                     target.profile = nil
+                                    target.mode = nil
+                                    target.origin = nil
                                 }
                                 .disabled(target.isEmpty)
                             }
@@ -237,7 +255,7 @@ private struct SceneEditor: View {
                 }
                 .padding(.trailing, 8)
             }
-            .frame(minHeight: 125, idealHeight: 240, maxHeight: 340)
+            .frame(minHeight: 125, idealHeight: 390, maxHeight: 460)
             if let error {
                 Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.red)
             }
@@ -251,7 +269,7 @@ private struct SceneEditor: View {
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                          draft.targets.allSatisfy(\.isEmpty))
+                          (draft.targets.allSatisfy(\.isEmpty) && draft.options?.isEmpty != false))
             }
         }
         .padding(24)
@@ -262,6 +280,9 @@ private struct SceneEditor: View {
         let initial = max(SceneDisplayTarget.brightnessRange.lowerBound, display.brightness ?? 50)
         return VStack(alignment: .leading, spacing: 10) {
             Label(display.name, systemImage: display.isBuiltin ? "macbook" : "display").font(.headline)
+            if let snapshot = desk.snapshots().first(where: { $0.display.uuid == display.id }) {
+                SceneModes(target:target,snapshot:snapshot)
+            }
             if display.brightness != nil || target.wrappedValue.brightness != nil {
                 Toggle("保存亮度", isOn: Binding(
                     get: { target.wrappedValue.brightness != nil },
