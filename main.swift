@@ -1,3 +1,4 @@
+import class SwiftUI.NSHostingController
 import Cocoa
 import CoreGraphics
 import Foundation
@@ -549,6 +550,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var timer: Timer?
     private var settingsController: SettingsWindowController?
     private lazy var sceneModel = DisplaySceneModel()
+    private lazy var desk = DeskCoordinator(sceneModel)
+    private let hud = SystemHUD()
+    private let popover = NSPopover()
+    private var fullMenu: NSMenu?
+    private var scrollMonitor: Any?
+    private var lastScroll = -Double.infinity
+    private var keyBurst: BrightnessBurst?
+    private var volumePending = 0
+    private var volumeTimer: DispatchWorkItem?
 
     /// 用户意图：内屏应该处于关闭状态
     private var wantBuiltinOff = false
@@ -574,7 +584,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var ddcGeneration = 0
     private let brightnessKeys = BrightnessKeys()
     private var keyDisplay: HiDPIDisplay?
-    private var queuedSteps = 0
     private var keysEnabled: Bool {
         get { !UserDefaults.standard.bool(forKey: "disableExternalBrightnessKeys") }
         set { UserDefaults.standard.set(!newValue, forKey: "disableExternalBrightnessKeys") }
@@ -708,7 +717,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         installSignalHandlers()
+        desk.direct = { [weak self] choice in
+            guard let self else { return }
+            switch choice {
+            case .panel: self.openControl()
+            case .builtin:
+                guard self.desk.available() else { return }
+                if DisplayService.isBuiltinActive() { self.turnOff() } else { self.turnOn() }
+            case .up,.down: self.handleBrightnessKey(choice == .up ? 1 : -1,scroll:true)
+            case .rescue: self.desk.windows(lostOnly:true)
+            case .restore:
+                if !self.desk.layout.isEmpty { self.desk.windows(slots:self.desk.layout) }
+            case .rate:
+                guard self.desk.available(), let display = self.hiDPISnapshots.first(where:{ $0.display.id == CGMainDisplayID() }) ?? self.hiDPISnapshots.first,
+                      display.refreshRates.count > 1, let index = display.refreshRates.firstIndex(where: { $0.matches(display.current) }) else { return }
+                self.selectHiDPIMode(display:display.display,mode:display.refreshRates[(index+1) % display.refreshRates.count])
+            }
+        }
+        desk.command = { [weak self] id, source in self?.sendDeviceCommand(id,source:source) }
+        desk.run = { [weak self] scene, automatic in self?.runPreset(scene,automatic:automatic) }
+        desk.available = { [weak self] in
+            guard let self else { return false }
+            return !self.screensSleeping && !self.hiDPIBusy && !self.sceneModel.isApplying && self.ddcBusy.isEmpty
+        }
+        desk.refresh = { [weak self] in self?.rebuildMenu() }
+        desk.readAngle = { [weak self] in self?.angleValue }
+        desk.snapshots = { [weak self] in self?.hiDPISnapshots ?? [] }
+        desk.capture = { [weak self] in self?.captureDesk() }
+        desk.start()
         setupStatusItem()
+        brightnessKeys.onVolume = { [weak self] step in self?.volumeKey(step) }
         brightnessKeys.onStep = { [weak self] step in self?.handleBrightnessKey(step) }
         if keysEnabled { brightnessKeys.start() }
         // 启动时对齐真实状态
@@ -740,6 +778,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        desk.stop()
+        if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
         brightnessKeys.stop()
         // 退出时把内屏恢复回来，避免留下"关着内屏又没人管"的黑屏状态。
         // 但合盖时绝不点亮内屏——不然就成了"合着盖内屏却亮着"。
@@ -782,6 +822,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
             button.imagePosition = .imageOnly
+            button.target = self
+            button.action = #selector(openControl)
+            button.sendAction(on: [.leftMouseUp,.rightMouseUp])
+            scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self,weak button] event in
+                guard let self, let button, let window = button.window, event.window === window,
+                      button.bounds.contains(button.convert(event.locationInWindow,from:nil)),
+                      event.momentumPhase.isEmpty, abs(event.scrollingDeltaY) > 0.1,
+                      event.timestamp - self.lastScroll > 0.12 else { return event }
+                self.lastScroll = event.timestamp
+                self.handleBrightnessKey(event.scrollingDeltaY > 0 ? 1 : -1, scroll:true)
+                return event
+            }
         }
         rebuildMenu()
         refreshIcon()
@@ -819,6 +871,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             self?.screensSleeping = false
+            self?.desk.schedule(.wake)
+            self?.scheduleHiDPIRefresh()
             dtlog("显示器唤醒")
             self?.tick()
         }
@@ -827,6 +881,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             self?.screensSleeping = false
+            self?.desk.schedule(.wake)
+            self?.scheduleHiDPIRefresh()
             dtlog("系统唤醒")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.tick() }
         }
@@ -1124,6 +1180,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.hiDPIGeneration == generation else { return }
                     self.hiDPISnapshots = snapshots
+                    self.desk.topology(snapshots)
+                    self.desk.saveMemory()
                     self.hiDPILoaded = true
                     dtlog("hidpi catalog displays=\(snapshots.count) modes=\(snapshots.map { $0.hiDPI.count })")
                     self.scheduleDDCRefresh(displays: Set(snapshots.map(\.display)))
@@ -1154,6 +1212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.ddcGeneration == generation else { return }
                 self.ddcValues = values
+                self.desk.saveMemory()
                 self.ddcLoaded = true
                 self.ddcReading = false
                 dtlog("ddc catalog displays=\(values.count) controls=\(values.values.map(\.count))")
@@ -1179,33 +1238,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: 动作
 
-    private func handleBrightnessKey(_ step: Int) {
-        guard keysEnabled, !screensSleeping, !sceneModel.isApplying, !hiDPIBusy,
-              !DisplayService.isBuiltinActive(), !ddcReading,
+    private func volumeKey(_ step: Int) {
+        guard UserDefaults.standard.bool(forKey:"deskVolumeKeys"),
               let display = ddcDisplays.first(where: { $0.id == CGMainDisplayID() }),
-              display.isAvailable, ddcValues[display]?.contains(where: { $0.feature == .brightness }) == true else { return }
-        if keyDisplay == display {
-            queuedSteps = max(-20, min(20, queuedSteps + step))
-            return
+              ddcValues[display]?.contains(where: { $0.feature == .volume }) == true else { return }
+        volumePending = max(-20,min(20,volumePending + step))
+        volumeTimer?.cancel()
+        let task = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let delta = self.volumePending
+            self.volumePending = 0
+            guard self.desk.available(), display.isAvailable,
+                let current = self.ddcValues[display]?.first(where: { $0.feature == .volume }) else { return }
+            self.adjustDDC(display:display,feature:.volume,percent:max(0,min(100,current.percent + Double(delta)*5)))
         }
-        guard keyDisplay == nil, !ddcBusy.contains(display) else { return }
+        volumeTimer = task
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.15,execute:task)
+    }
+
+    private func handleBrightnessKey(_ step: Int, scroll: Bool = false, remainingTarget: Double? = nil) {
+        guard (keysEnabled || scroll), !screensSleeping, !sceneModel.isApplying, !hiDPIBusy,
+              (scroll || !DisplayService.isBuiltinActive()), !ddcReading,
+              let display = ddcDisplays.first(where: { $0.id == CGMainDisplayID() }) ?? (scroll ? hiDPISnapshots.first?.display : nil),
+              display.isAvailable, let current = ddcValues[display]?.first(where: { $0.feature == .brightness }),
+              keyDisplay == display || (keyDisplay == nil && !ddcBusy.contains(display)) else { return }
+        let burst = keyBurst ?? BrightnessBurst(remainingTarget ?? current.percent)
+        if remainingTarget == nil {
+            burst.advance(step)
+            let value = burst.current
+            hud.show(value,on:display.id) { [weak self] in
+                self?.brightnessKeys.show("☀  外屏亮度  \(Int(value.rounded()))%", display:display.id)
+            }
+        }
+        guard keyDisplay == nil else { return }
+        keyBurst = burst
         keyDisplay = display
         ddcBusy.insert(display)
         let generation = ddcGeneration
+        let others = desk.syncBrightness ? ddcDisplays.filter { $0 != display && !ddcBusy.contains($0) && ddcValues[$0]?.contains(where: { $0.feature == .brightness }) == true } : []
+        ddcBusy.formUnion(others)
         ddcQueue.async { [weak self] in
-            let actual = DDCPreview.stepBrightness(display, steps: step)
+            let actual = DDCPreview.stepBrightness(display, externalOnly: !scroll, burst:burst)
+            var synced: [HiDPIDisplay:DDCReading] = [:]
+            if let actual {
+                for other in others where other.isAvailable && HiDPIService.hasSafeBackup(excluding:other) {
+                    if case .success(let reading) = DDCService.set(other,feature:.brightness,percent:actual.percent) { synced[other] = reading }
+                }
+            }
+            let results = synced
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.keyDisplay = nil
+                self.ddcBusy.subtract(others)
+                let target = burst.current
+                self.keyBurst = nil
                 self.ddcBusy.remove(display)
-                let pending = self.queuedSteps
-                self.queuedSteps = 0
                 guard generation == self.ddcGeneration, display.isAvailable else { return }
                 if let actual {
                     self.ddcValues[display]?.removeAll { $0.feature == .brightness }
                     self.ddcValues[display]?.append(actual)
-                    self.brightnessKeys.show("☀  外屏亮度  \(Int(actual.percent.rounded()))%", display: display.id)
-                    if pending != 0 && CGMainDisplayID() == display.id { self.handleBrightnessKey(pending) }
+                    for (other,reading) in results {
+                        self.ddcValues[other]?.removeAll { $0.feature == .brightness }
+                        self.ddcValues[other]?.append(reading)
+                    }
+                    self.desk.saveMemory()
+                    if (scroll || CGMainDisplayID() == display.id),
+                       Int((target * Double(actual.maximum) / 100).rounded()) != Int(actual.current) {
+                        self.handleBrightnessKey(0,scroll:scroll,remainingTarget:target)
+                    }
                 } else {
                     self.brightnessKeys.show("未能确认外屏亮度", display: display.id)
                     self.refreshDDC()
@@ -1260,6 +1360,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.finishDDCPreview(url, transaction: transaction, keep: keep)
                 }
                 self.ddcBusy.remove(display)
+                self.desk.saveMemory()
                 self.rebuildMenu()
             }
         }
@@ -1340,7 +1441,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let result = HiDPIService.beginPreview(display: display, requested: mode)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.hiDPIBusy = false
                 switch result {
                 case .unchanged:
                     break
@@ -1349,13 +1449,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 case .preview(let url, let transaction):
                     self.confirmHiDPIPreview(url, transaction: transaction)
                 }
+                self.hiDPIBusy = false
                 self.scheduleHiDPIRefresh()
                 self.rebuildMenu()
             }
         }
     }
 
-    private func confirmHiDPIPreview(_ url: URL, transaction: HiDPITransaction) {
+    @discardableResult
+    private func confirmHiDPIPreview(_ url: URL, transaction: HiDPITransaction) -> Bool {
         let alert = NSAlert()
         alert.messageText = "保留这个显示模式？"
         alert.informativeText = "\(transaction.target.title)\(transaction.target.isHiDPI ? " HiDPI" : "")。\n未及时确认会自动还原。"
@@ -1374,7 +1476,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let response = alert.runModal()
         timer.invalidate()
         if response == .alertFirstButtonReturn {
-            if !HiDPIService.confirm(url) { showAlert("确认已超时，正在还原原显示模式。") }
+            if !HiDPIService.confirm(url) { showAlert("确认已超时，正在还原原显示模式。"); return false }
+            return true
         } else {
             hiDPIQueue.async { [weak self] in
                 let error = HiDPIService.restoreNow(url, transaction: transaction)
@@ -1386,6 +1489,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+        return false
     }
 
     @objc private func turnOff() {
@@ -1526,6 +1630,95 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return await runSceneIO { SceneDisplayService.readSettings(names: displayNames) }
     }
 
+    @objc private func openControl() {
+        guard let button = statusItem.button else { return }
+        if NSApp.currentEvent?.type == .rightMouseUp || (NSApp.currentEvent?.type == .leftMouseUp && NSApp.currentEvent?.modifierFlags.contains(.control) == true) {
+            popover.performClose(nil)
+            fullMenu?.popUp(positioning:nil, at:NSPoint(x:0,y:button.bounds.maxY),in:button)
+            return
+        }
+        if popover.isShown { popover.performClose(nil); return }
+        prepareSettings()
+        guard let controller = settingsController else { return }
+        popover.appearance = NSAppearance(named: .aqua)
+        popover.behavior = .transient
+        popover.contentViewController = NSHostingController(rootView: QuickDesk(model:controller.model,desk:desk,
+            scenes:sceneModel, settings:{ [weak self] in self?.showSettings() },
+            apply:{ [weak self] id in self?.popover.performClose(nil); self?.applyScene(id,fromMenu:true) }))
+        if button.window?.isVisible == true {
+            popover.show(relativeTo:button.bounds,of:button,preferredEdge:.minY)
+        } else if let content = controller.window?.contentView {
+            controller.present()
+            let anchor = NSRect(x:content.bounds.maxX - 132,y:content.isFlipped ? 55 : content.bounds.maxY - 55,width:1,height:1)
+            popover.show(relativeTo:anchor,of:content,preferredEdge:.minY)
+        }
+        publishSettingsState()
+    }
+
+    private func sendDeviceCommand(_ id: UInt32, source: UInt16?) {
+        guard desk.available(), let display = ddcDisplays.first(where: { $0.id == id }) else { return }
+        guard HiDPIService.hasSafeBackup(excluding:display) else { showAlert("请先点亮另一块独立屏幕。"); return }
+        let alert = NSAlert()
+        alert.messageText = source == nil ? "让这台外接显示器待机？" : "切换显示器输入源？"
+        alert.informativeText = "当前画面可能消失。需要另一块可用屏幕，恢复时可能需要显示器上的实体按键。"
+        alert.addButton(withTitle:"取消")
+        alert.addButton(withTitle:"继续")
+        guard alert.runModal() == .alertSecondButtonReturn, desk.available(), display.isAvailable else { return }
+        ddcBusy.insert(display)
+        ddcQueue.async { [weak self] in
+            let message = DDCService.deviceCommand(display,source:source)
+            DispatchQueue.main.async {
+                self?.ddcBusy.remove(display)
+                self?.showAlert(message)
+                self?.refreshDDC()
+            }
+        }
+    }
+
+    private func captureDesk() -> DisplayScene? {
+        let devices = SceneDisplayService.displays()
+        let targets = NSScreen.screens.compactMap { screen -> SceneDisplayTarget? in
+            let id = screen.screenID
+            guard let uuid = DisplayInfo.uuid(id), let device = devices[uuid] else { return nil }
+            let snapshot = hiDPISnapshots.first { $0.display.uuid == uuid }
+            let brightness = device.isBuiltin ? BuiltinSceneBrightness.read(device).map { Double($0)*100 }
+                : snapshot.flatMap { ddcValues[$0.display]?.first(where: { $0.feature == .brightness })?.percent }
+            let origin = CGDisplayBounds(id).origin
+            return SceneDisplayTarget(id:uuid,name:screen.localizedName,
+                brightness:brightness.flatMap { $0 >= 10 ? Int($0.rounded()) : nil },
+                profile:SceneColorService.currentProfile(for:device),hardware:device.device.hardware,mode:snapshot?.current,
+                origin:ScreenOrigin(x:Int32(origin.x),y:Int32(origin.y)))
+        }
+        guard !targets.isEmpty else { return nil }
+        var result = DisplayScene(name:"上次工作区",targets:targets)
+        result.options = DeskOptions(builtin:DisplayService.isBuiltinActive(),
+            awakeMinutes:max(0,Int(ceil((desk.until?.timeIntervalSinceNow ?? 0)/60))),shade:desk.shade,warmth:desk.warmth)
+        return result
+    }
+
+    @MainActor
+    private func sceneMode(_ requested: HiDPIMode, display: SceneDisplay, automatic: Bool) async -> String? {
+        guard !display.isBuiltin, display.isAvailable else { return "外屏不可用" }
+        let screen = HiDPIDisplay(display.id)
+        let result = await runSceneIO { () -> HiDPIResult in
+            guard display.isAvailable, let mode = HiDPIService.modes(for:screen).first(where: {
+                $0.width == requested.width && $0.height == requested.height &&
+                abs($0.density - requested.density) < 0.01 && abs($0.refresh - requested.refresh) < 0.1 &&
+                $0.depth == requested.depth
+            }) else { return .failure("未找到匹配的分辨率和刷新率") }
+            return HiDPIService.beginPreview(display:screen,requested:mode)
+        }
+        switch result {
+        case .unchanged: return nil
+        case .failure(let message): return message
+        case .preview(let url,let transaction):
+            if automatic && display.isAvailable && HiDPIService.hasSafeBackup(excluding:screen) {
+                return HiDPIService.confirm(url) ? nil : "已超时，正在还原"
+            }
+            return confirmHiDPIPreview(url,transaction:transaction) ? nil : "未保留新模式"
+        }
+    }
+
     @objc private func selectScene(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let id = UUID(uuidString: raw) else { return }
         applyScene(id, fromMenu: true)
@@ -1533,7 +1726,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func applyScene(_ id: UUID, fromMenu: Bool = false) {
         guard !sceneModel.isApplying, let preset = sceneModel.presets.first(where: { $0.id == id }) else { return }
-        guard !screensSleeping, ddcBusy.isEmpty, !hiDPIBusy else {
+        runPreset(preset,fromMenu:fromMenu)
+    }
+
+    private func runPreset(_ preset: DisplayScene, fromMenu: Bool = false, automatic: Bool = false) {
+        let id = preset.id
+        guard !sceneModel.isApplying, !screensSleeping, ddcBusy.isEmpty, !hiDPIBusy else {
             let message = screensSleeping ? "请先唤醒显示器。" : "请等待当前显示器调整完成。"
             sceneModel.lastReport = SceneApplyReport(name: preset.name, issues: [message])
             if fromMenu { showAlert(message) }
@@ -1545,10 +1743,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             var report = SceneApplyReport(name: preset.name)
+            if preset.options?.builtin == true && !DisplayService.isBuiltinActive() {
+                let result = DisplayService.setBuiltinFromUser(enabled:true)
+                if result.ok { self.wantBuiltinOff = false; try? await Task.sleep(nanoseconds:400_000_000) }
+                else { report.issues.append(result.message) }
+            }
             let names = self.screenNames()
             let displays = await self.runSceneIO { SceneDisplayService.displays(names: names) }
-            let resolved = preset.resolved(on: displays.values.map(\.device), confirm: confirmSceneDevice)
-            if let issue = self.sceneModel.rememberPorts(original: preset, resolved: resolved) {
+            let resolved = preset.resolved(on: displays.values.map(\.device), confirm: { !automatic && confirmSceneDevice($0,$1) })
+            if self.sceneModel.presets.contains(where: { $0.id == id }), let issue = self.sceneModel.rememberPorts(original: preset, resolved: resolved) {
                 report.issues.append(issue)
             }
             for target in resolved.targets {
@@ -1556,15 +1759,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     report.issues.append("\(target.name)：未连接、已息屏、正在镜像或无法唯一识别，请在预设中编辑设备")
                     continue
                 }
+                if let mode = target.mode {
+                    let issue = await self.sceneMode(mode,display:display,automatic:automatic)
+                    report.record(issue,field:"显示模式",display:target.name)
+                    if issue != nil { continue }
+                }
                 if let profile = target.profile {
                     let issue = await self.runSceneIO { SceneColorService.set(profile, on: display) }
                     report.record(issue, field: "色彩", display: target.name)
                 }
                 if let brightness = target.brightness {
-                    let issue = await self.applySceneBrightness(brightness, display: display)
+                    let issue = await self.applySceneBrightness(brightness, display: display, automatic:automatic)
                     report.record(issue, field: "亮度", display: target.name)
                 }
             }
+            if report.issues.isEmpty && !self.screensSleeping {
+                if preset.options?.builtin == false && DisplayService.isBuiltinActive() {
+                    let result = DisplayService.setBuiltinFromUser(enabled:false)
+                    if result.ok { self.wantBuiltinOff = true; try? await Task.sleep(nanoseconds:400_000_000) }
+                    else { report.issues.append(result.message) }
+                }
+                if resolved.targets.contains(where: { $0.origin != nil }) {
+                    report.record(DeskArrangement.restore(resolved),field:"排列",display:"工作区")
+                }
+                if let options = preset.options {
+                    var aliases: [UUID:UUID] = [:]
+                    for (old, new) in zip(preset.targets,resolved.targets) {
+                        aliases[old.id] = new.id
+                        for alias in old.ports ?? [] { aliases[alias] = new.id }
+                    }
+                    if !options.windows.isEmpty && !AXIsProcessTrusted() {
+                        report.issues.append("窗口布局需辅助功能权限")
+                        if !automatic { DeskWindows.request() }
+                        var safe = options
+                        safe.windows = []
+                        self.desk.apply(safe,aliases:aliases)
+                    } else {
+                        self.desk.apply(options,aliases:aliases)
+                    }
+                    report.applied += 1
+                }
+            }
+            self.desk.message = ([report.title] + report.issues).joined(separator:" · ")
+            self.scheduleHiDPIRefresh()
             self.sceneModel.lastReport = report
             self.sceneModel.applyingID = nil
             dtlog("scene applied=\(report.applied) issues=\(report.issues.count)")
@@ -1581,7 +1818,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // 硬件读写交给 DDC 队列，await 返回后的预览确认仍须在主线程显示。
     @MainActor
-    private func applySceneBrightness(_ brightness: Int, display: SceneDisplay) async -> String? {
+    private func applySceneBrightness(_ brightness: Int, display: SceneDisplay, automatic: Bool) async -> String? {
         guard !screensSleeping else { return "显示器已息屏" }
         if !display.isBuiltin, Lid.state == .open, DisplayService.isBuiltinVisible(), ManualOverride.current == nil {
             ManualOverride.holdForPreview()
@@ -1591,7 +1828,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .complete(let issue):
             return issue
         case .preview(let url, let transaction):
-            if display.isAvailable, askToKeepDDCPreview(transaction) {
+            if display.isAvailable, automatic || askToKeepDDCPreview(transaction) {
                 let kept = await runSceneIO {
                     display.isAvailable && DDCPreview.confirm(url, transaction: transaction)
                 }
@@ -1605,6 +1842,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: 原生设置窗口
 
     @objc private func showSettings() {
+        popover.performClose(nil)
+        prepareSettings()
+        settingsController?.present()
+    }
+
+    private func prepareSettings() {
         if settingsController == nil {
             let actions = SettingsActions(
                 setBuiltin: { [weak self] enabled in
@@ -1624,7 +1867,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     if enabled {
                         self.brightnessKeys.start()
                     } else {
-                        self.queuedSteps = 0
                         self.brightnessKeys.stop()
                     }
                     self.publishSettingsState()
@@ -1650,17 +1892,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let sceneActions = SceneSettingsActions(
                 readDisplays: { [weak self] in await self?.readSceneDisplays() ?? [] },
                 apply: { [weak self] id in self?.applyScene(id) },
-                didEdit: { [weak self] in self?.rebuildMenu() })
+                didEdit: { [weak self] in self?.desk.reconcile() })
             settingsController = SettingsWindowController(
                 model: DisplaySettingsModel(state: makeSettingsState(), actions: actions),
-                scenes: sceneModel, sceneActions: sceneActions)
+                scenes: sceneModel, sceneActions: sceneActions, desk: desk)
         }
         settingsController?.model.update(makeSettingsState())
-        settingsController?.present()
     }
 
     private func publishSettingsState() {
-        guard let controller = settingsController, controller.window?.isVisible == true else { return }
+        guard let controller = settingsController, controller.window?.isVisible == true || popover.isShown else { return }
         controller.model.update(makeSettingsState())
     }
 
@@ -2008,7 +2249,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let quit = NSMenuItem(title: "退出屏衡", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
 
-        statusItem.menu = menu
+        fullMenu = menu
         publishSettingsState()
     }
 }

@@ -28,6 +28,7 @@ enum BrightnessStep {
 }
 
 final class BrightnessKeys {
+    var onVolume: ((Int) -> Void)?
     var onStep: ((Int) -> Void)?
     private var localMonitor: Any?
     private var globalMonitor: Any?
@@ -133,8 +134,12 @@ final class BrightnessKeys {
     }
 
     private func receive(_ key: NSEvent) {
-        guard key.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
-              let step = BrightnessStep.decode(subtype: key.subtype.rawValue, data: key.data1) else { return }
+        guard key.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return }
+        if key.subtype.rawValue == 8, key.data1 & 0xff00 == 0x0a00, [0,1].contains(key.data1 >> 16) {
+            onVolume?(key.data1 >> 16 == 0 ? 1 : -1)
+            return
+        }
+        guard let step = BrightnessStep.decode(subtype: key.subtype.rawValue, data: key.data1) else { return }
         // 同一按键有时还会产生系统媒体事件，等待 HID 到达后去重。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
             guard let self, self.localMonitor != nil, self.held == nil,
@@ -172,5 +177,22 @@ final class BrightnessKeys {
         let work = DispatchWorkItem { [weak panel] in panel?.orderOut(nil) }
         hide = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.3, execute: work)
+    }
+}
+
+
+final class BrightnessBurst {
+    private let lock = NSLock()
+    private var target: Double
+    init(_ value: Double) { target = value }
+    var current: Double {
+        lock.lock()
+        defer { lock.unlock() }
+        return target
+    }
+    func advance(_ steps: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        target = BrightnessStep.target(current: target,steps:steps)
     }
 }

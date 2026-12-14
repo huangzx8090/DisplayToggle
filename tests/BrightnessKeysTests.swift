@@ -18,6 +18,13 @@ struct BrightnessKeysTests {
         precondition(BrightnessStep.target(current: 20, steps: -12) == 10)
         precondition(BrightnessStep.target(current: 5, steps: -1) == 5)
         precondition(BrightnessStep.target(current: 95, steps: 20) == 100)
+        let burst = BrightnessBurst(10)
+        burst.advance(-1)
+        burst.advance(1)
+        precondition(burst.current == 15)
+        burst.advance(19)
+        precondition(burst.current == 100)
+        print("PASS: 连按亮度按目标值合并，触底后反向按键立即生效")
         print("PASS: 亮度键、重复、释放、非亮度事件和连续调节边界")
     }
 }

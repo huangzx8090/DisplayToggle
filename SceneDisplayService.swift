@@ -105,7 +105,7 @@ enum SceneDisplayService {
     }
 }
 
-private enum BuiltinSceneBrightness {
+enum BuiltinSceneBrightness {
     private typealias GetBrightness = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
     private typealias SetBrightness = @convention(c) (CGDirectDisplayID, Float) -> Int32
     private static let framework = dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_LAZY)

@@ -7,18 +7,19 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
 final class SettingsWindowController: NSWindowController {
     let model: DisplaySettingsModel
 
-    init(model: DisplaySettingsModel, scenes: DisplaySceneModel, sceneActions: SceneSettingsActions) {
+    init(model: DisplaySettingsModel, scenes: DisplaySceneModel, sceneActions: SceneSettingsActions, desk: DeskCoordinator) {
         self.model = model
         let window = SettingsWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1060, height: 760),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .aqua)
         window.title = "屏衡设置"
         window.contentMinSize = NSSize(width: 900, height: 630)
         window.isReleasedWhenClosed = false
         window.setFrameAutosaveName("DisplayToggleSettings")
         window.contentView = NSHostingView(rootView: SettingsRootView(
-            model: model, scenes: scenes, sceneActions: sceneActions))
+            model: model, scenes: scenes, sceneActions: sceneActions, desk:desk))
         if !window.setFrameUsingName("DisplayToggleSettings") { window.center() }
         super.init(window: window)
     }
@@ -44,14 +45,20 @@ private final class SettingsWindow: NSWindow {
 }
 
 private enum SettingsPage: String, CaseIterable, Identifiable {
+    case home = "工作区"
     case display = "显示与策略"
     case external = "外接显示器"
     case scenes = "场景预设"
+    case rules = "自动化"
+    case tools = "桌面工具"
     case general = "通用与诊断"
 
     var id: String { rawValue }
     var symbol: String {
         switch self {
+        case .home: return "rectangle.3.group"
+        case .rules: return "arrow.triangle.branch"
+        case .tools: return "square.grid.2x2"
         case .display: return "macbook"
         case .external: return "display"
         case .scenes: return "slider.horizontal.3"
@@ -64,16 +71,22 @@ private struct SettingsRootView: View {
     @ObservedObject var model: DisplaySettingsModel
     let scenes: DisplaySceneModel
     let sceneActions: SceneSettingsActions
-    @ViewState<SettingsPage> private var page = .display
+    @ObservedObject var desk: DeskCoordinator
+    @AppStorage("deskVolumeKeys") private var volumeKeys = false
+    private static let porcelainIcon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
+        .flatMap { NSImage(contentsOf: $0) }
+    @Namespace private var selection
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @ViewState<SettingsPage> private var page = .home
 
     var body: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 24) {
                 HStack(spacing: 12) {
-                    Image(nsImage: NSApplication.shared.applicationIconImage)
+                    Image(nsImage: Self.porcelainIcon ?? NSApplication.shared.applicationIconImage)
                         .resizable()
                         .interpolation(.high)
-                        .frame(width: 38, height: 38)
+                        .frame(width: 48, height: 48)
                         .accessibilityHidden(true)
                     Text("屏衡")
                         .font(.system(size: 23, weight: .semibold))
@@ -85,42 +98,62 @@ private struct SettingsRootView: View {
                 VStack(spacing: 5) {
                     ForEach(SettingsPage.allCases) { item in
                         Button {
-                            page = item
+                            withAnimation(reduced ? nil : .easeInOut(duration: 0.24)) { page = item }
                         } label: {
                             Label(item.rawValue, systemImage: item.symbol)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 10)
-                                .foregroundStyle(page == item ? Color.white : Color.primary)
-                                .background(page == item ? Color.accentColor : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: 7))
+                                .foregroundStyle(page == item ? Color.deskTint : Color.primary)
+                                .contentShape(Rectangle())
+                                .background {
+                                    if page == item {
+                                        RoundedRectangle(cornerRadius: 10).fill(.white)
+                                            .shadow(color: .black.opacity(0.07), radius: 4, y: 2)
+                                            .matchedGeometryEffect(id: "page", in: selection)
+                                    }
+                                }
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(page == item ? [.isSelected] : [])
                     }
                 }
                 Spacer()
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing:6) {
+                        Circle().fill(model.state.builtinVisible ? Color.tide : Color.secondary).frame(width:7,height:7)
+                        Text(model.state.builtinVisible ? "内屏已开启" : "内屏已关闭")
+                    }.font(.callout.weight(.medium)).foregroundStyle(.primary)
                     Text("v\(model.state.version)")
-                    Text("设置与菜单栏同步")
+                    Text("右键菜单栏图标查看全部操作")
                 }
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
             }
             .padding(18)
-            .frame(width: 178)
+            .frame(width: 188)
             .frame(maxHeight: .infinity)
-            .background(.regularMaterial)
+            .background(Color(red: 0.961, green: 0.966, blue: 0.98))
 
             Divider()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     header
+                    if !desk.message.isEmpty {
+                        HStack {
+                            Text(desk.message).font(.callout).textSelection(.enabled)
+                            Spacer()
+                            Button { desk.message = "" } label: { Image(systemName:"xmark.circle.fill") }.buttonStyle(.plain)
+                        }.padding(12).background(Color.tide.opacity(0.09),in:RoundedRectangle(cornerRadius:10))
+                    }
                     switch page {
+                    case .home: DeskHome(model:model,desk:desk,scenes:scenes,edit:{ page = .scenes })
+                    case .tools: DeskTools(desk:desk)
+                    case .rules: RulePage(desk:desk,scenes:scenes)
                     case .display: displayPage
                     case .external: externalPage
-                    case .scenes: SceneSettingsView(model: scenes, actions: sceneActions)
+                    case .scenes: SceneSettingsView(model: scenes, actions: sceneActions,desk:desk)
                     case .general: generalPage
                     }
                 }
@@ -128,9 +161,11 @@ private struct SettingsRootView: View {
                 .frame(maxWidth: 900, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(Color.white)
+            .id(page)
+            .transition(.opacity.combined(with: .offset(y: reduced ? 0 : 7)))
         }
-        .frame(minWidth: 900, minHeight: 630)
+        .frame(minWidth: 900, minHeight: 630).tint(.deskTint).environment(\.colorScheme, .light)
     }
 
     private var header: some View {
@@ -142,6 +177,14 @@ private struct SettingsRootView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            if page == .home {
+                Button { desk.direct?(.panel) } label: {
+                    Label("控制中心",systemImage:"switch.2")
+                }
+                Button(model.state.builtinActive ? "关闭内屏" : "打开内屏") {
+                    model.actions.setBuiltin(!model.state.builtinActive)
+                }.disabled(!model.state.canToggleBuiltin).help(model.state.builtinHint)
+            }
             if page == .external {
                 Button {
                     model.actions.refreshDisplays()
@@ -155,9 +198,12 @@ private struct SettingsRootView: View {
 
     private var subtitle: String {
         switch page {
+        case .home: return "当前使用 \(NSScreen.screens.count) 块屏幕 · " + (model.state.lidClosed == true ? "已合盖" : "开盖角度 \(model.state.angle.map { String($0) + "°" } ?? "未知")")
+        case .tools: return "调整夜间观感、管理窗口与备份。"
+        case .rules: return "让设备、时间或应用变化触发场景，也可以绑定快捷键。"
         case .display: return "跟随开盖角度，调整内外屏的使用方式。"
         case .external: return "查看实际可用的模式，调整显示器支持的硬件控制。"
-        case .scenes: return "保存各屏幕的亮度和色彩描述文件，一键切换。"
+        case .scenes: return "一键切换显示模式、色彩、排列与窗口布局。"
         case .general: return "登录启动、更新和当前显示状态的诊断。"
         }
     }
@@ -249,6 +295,8 @@ private struct SettingsRootView: View {
                     Button("重试") { model.actions.setBrightnessKeys(true) }
                 }
             }
+            SettingsToggle(title:"同步外屏亮度",detail:"亮度键和菜单栏滚轮同时调整其他支持 DDC 的外屏。",value:$desk.syncBrightness)
+            SettingsToggle(title:"音量键联动外接主屏",detail:"需开启亮度键监听。系统音量也可能同时变化。",value:$volumeKeys)
             if model.state.displays.isEmpty {
                 VStack(spacing: 14) {
                     Image(systemName: "display")
@@ -301,6 +349,15 @@ private struct SettingsRootView: View {
                                 model.actions.setHardware(display.id, control.id, percent)
                             }
                         }
+                        HStack {
+                            Menu("切换输入源") {
+                                ForEach([15,16,17,18],id:\.self) { code in
+                                    Button(["DP 1","DP 2","HDMI 1","HDMI 2"][code-15]) { desk.command?(display.id,UInt16(code)) }
+                                }
+                            }.fixedSize()
+                            Button("单独待机") { desk.command?(display.id,nil) }
+                            Text("需要另一块可用屏幕及 DDC 支持").font(.caption).foregroundStyle(.secondary)
+                        }.disabled(display.hardwareBusy || display.hardware.isEmpty)
                         if let message = display.hardwareMessage {
                             Text(message)
                                 .font(.callout)
@@ -437,7 +494,7 @@ private struct SettingsToggle: View {
     }
 }
 
-private struct HardwareSliderRow: View {
+struct HardwareSliderRow: View {
     let control: SettingsHardwareControl
     let busy: Bool
     let commit: (Double) -> Void
