@@ -7,7 +7,8 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
 final class SettingsWindowController: NSWindowController {
     let model: DisplaySettingsModel
 
-    init(model: DisplaySettingsModel, scenes: DisplaySceneModel, sceneActions: SceneSettingsActions, desk: DeskCoordinator) {
+    init(model: DisplaySettingsModel, scenes: DisplaySceneModel, sceneActions: SceneSettingsActions, desk: DeskCoordinator,
+         openControl: @escaping (NSView) -> Void) {
         self.model = model
         let window = SettingsWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1060, height: 760),
@@ -19,7 +20,7 @@ final class SettingsWindowController: NSWindowController {
         window.isReleasedWhenClosed = false
         window.setFrameAutosaveName("DisplayToggleSettings")
         window.contentView = NSHostingView(rootView: SettingsRootView(
-            model: model, scenes: scenes, sceneActions: sceneActions, desk:desk))
+            model: model, scenes: scenes, sceneActions: sceneActions, desk: desk, openControl: openControl))
         if !window.setFrameUsingName("DisplayToggleSettings") { window.center() }
         super.init(window: window)
     }
@@ -67,11 +68,31 @@ private enum SettingsPage: String, CaseIterable, Identifiable {
     }
 }
 
+// 让 AppKit 直接跟随 SwiftUI 按钮的实际布局，避免依赖窗口坐标或鼠标位置。
+private struct ControlAnchor: NSViewRepresentable {
+    final class Reference: ObservableObject {
+        weak var view: NSView?
+    }
+
+    let reference: Reference
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        reference.view = view
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
 private struct SettingsRootView: View {
+    @StateObject private var controlAnchor = ControlAnchor.Reference()
+
     @ObservedObject var model: DisplaySettingsModel
     let scenes: DisplaySceneModel
     let sceneActions: SceneSettingsActions
     @ObservedObject var desk: DeskCoordinator
+    let openControl: (NSView) -> Void
     @AppStorage("deskVolumeKeys") private var volumeKeys = false
     private static let porcelainIcon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
         .flatMap { NSImage(contentsOf: $0) }
@@ -178,9 +199,12 @@ private struct SettingsRootView: View {
             }
             Spacer()
             if page == .home {
-                Button { desk.direct?(.panel) } label: {
-                    Label("控制中心",systemImage:"switch.2")
+                Button {
+                    if let anchor = controlAnchor.view { openControl(anchor) }
+                } label: {
+                    Label("控制中心", systemImage: "switch.2")
                 }
+                .background(ControlAnchor(reference: controlAnchor).allowsHitTesting(false))
                 Button(model.state.builtinActive ? "关闭内屏" : "打开内屏") {
                     model.actions.setBuiltin(!model.state.builtinActive)
                 }.disabled(!model.state.canToggleBuiltin).help(model.state.builtinHint)

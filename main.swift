@@ -430,7 +430,7 @@ enum LoginItem {
             guard let exe = Bundle.main.executablePath else { return }
             let plist: [String: Any] = [
                 "Label": appBundleID,
-                "ProgramArguments": [exe],
+                "ProgramArguments": [exe, "--background"],
                 "RunAtLoad": true,
                 "KeepAlive": false,
                 "ProcessType": "Interactive",
@@ -715,7 +715,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: 生命周期
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
+        NSApp.setActivationPolicy(.regular)
         installSignalHandlers()
         desk.direct = { [weak self] choice in
             guard let self else { return }
@@ -1637,22 +1637,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             fullMenu?.popUp(positioning:nil, at:NSPoint(x:0,y:button.bounds.maxY),in:button)
             return
         }
+        toggleControl(relativeTo: button)
+    }
+
+    private func toggleControl(relativeTo anchorView: NSView) {
         if popover.isShown { popover.performClose(nil); return }
-        prepareSettings()
+        if settingsController?.window?.isVisible != true { prepareSettings() }
         guard let controller = settingsController else { return }
-        popover.appearance = NSAppearance(named: .aqua)
-        popover.behavior = .transient
-        popover.contentViewController = NSHostingController(rootView: QuickDesk(model:controller.model,desk:desk,
-            scenes:sceneModel, settings:{ [weak self] in self?.showSettings() },
-            apply:{ [weak self] id in self?.popover.performClose(nil); self?.applyScene(id,fromMenu:true) }))
-        if button.window?.isVisible == true {
-            popover.show(relativeTo:button.bounds,of:button,preferredEdge:.minY)
+        if popover.contentViewController == nil {
+            popover.appearance = NSAppearance(named: .aqua)
+            popover.behavior = .transient
+            popover.animates = false
+            popover.contentViewController = NSHostingController(rootView: QuickDesk(
+                model: controller.model, desk: desk, scenes: sceneModel,
+                settings: { [weak self] in self?.showSettings() },
+                apply: { [weak self] id in self?.popover.performClose(nil); self?.applyScene(id, fromMenu: true) }))
+        }
+        if let window = anchorView.window, window.isVisible, let content = window.contentView {
+            let rect = anchorView.convert(anchorView.bounds, to: content)
+            popover.show(relativeTo: rect, of: content, preferredEdge: .minY)
+            // 限定在设置页向下展开时修正额外间距，保留系统的横向避让及向上翻转。
+            if window === controller.window, let panel = popover.contentViewController?.view.window {
+                let button = window.convertToScreen(anchorView.convert(anchorView.bounds, to: nil))
+                let top = button.minY - 4
+                if panel.frame.maxY < top {
+                    panel.setFrameTopLeftPoint(NSPoint(x: panel.frame.minX, y: top))
+                }
+            }
         } else if let content = controller.window?.contentView {
             controller.present()
             let anchor = NSRect(x:content.bounds.maxX - 132,y:content.isFlipped ? 55 : content.bounds.maxY - 55,width:1,height:1)
             popover.show(relativeTo:anchor,of:content,preferredEdge:.minY)
         }
-        publishSettingsState()
+        if let panel = popover.contentViewController?.view.window,
+           !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            panel.alphaValue = 0
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.14
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().alphaValue = 1
+            }
+        }
     }
 
     private func sendDeviceCommand(_ id: UInt32, source: UInt16?) {
@@ -1895,7 +1920,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 didEdit: { [weak self] in self?.desk.reconcile() })
             settingsController = SettingsWindowController(
                 model: DisplaySettingsModel(state: makeSettingsState(), actions: actions),
-                scenes: sceneModel, sceneActions: sceneActions, desk: desk)
+                scenes: sceneModel, sceneActions: sceneActions, desk: desk,
+                openControl: { [weak self] anchor in self?.toggleControl(relativeTo: anchor) })
         }
         settingsController?.model.update(makeSettingsState())
     }
@@ -2365,18 +2391,21 @@ func runCLI(_ args: [String]) -> Never {
         guard args.count == 2 else { exit(2) }
         KeyboardBacklightWorker.recover()
     default:
-        print("Usage: DisplayToggle [--settings|on|off|toggle|status|lid|lid-angle|true-tone|check-update|diagnose|diagnose-json|hidpi-list|ddc-status]")
-        print("  不带参数运行则启动菜单栏应用")
+        print("Usage: DisplayToggle [--settings|--background|on|off|toggle|status|lid|lid-angle|true-tone|check-update|diagnose|diagnose-json|hidpi-list|ddc-status]")
+        print("  不带参数打开屏衡设置，--background 仅启动后台控制")
         exit(2)
     }
 }
 
 let arguments = CommandLine.arguments
-let openSettingsOnLaunch = arguments.count == 2 && arguments[1] == "--settings"
+// 兼容老版本登录项只传递可执行文件路径的启动方式。
+let backgroundLaunch = arguments.dropFirst().elementsEqual(["--background"])
+    || (arguments.count == 1 && ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == appBundleID)
+let openSettingsOnLaunch = !backgroundLaunch && (arguments.count == 1 || arguments.dropFirst().elementsEqual(["--settings"]))
 if arguments.count < 2 || arguments[1].lowercased() != "diagnose-json" {
     LegacyMigration.runIfNeeded()
 }
-if arguments.count > 1 && !openSettingsOnLaunch {
+if arguments.count > 1 && !openSettingsOnLaunch && !backgroundLaunch {
     runCLI(arguments)
 }
 
