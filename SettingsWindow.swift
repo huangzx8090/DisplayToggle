@@ -78,6 +78,7 @@ private struct SettingsRootView: View {
     @Namespace private var selection
     @Environment(\.accessibilityReduceMotion) private var reduced
     @ViewState<SettingsPage> private var page = .home
+    @ViewState private var createScene = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -125,7 +126,8 @@ private struct SettingsRootView: View {
                         Text(model.state.builtinVisible ? "内屏已开启" : "内屏已关闭")
                     }.font(.callout.weight(.medium)).foregroundStyle(.primary)
                     Text("v\(model.state.version)")
-                    Text("右键菜单栏图标查看全部操作")
+                    Label("菜单栏里的屏衡", systemImage: "laptopcomputer")
+                    Text("左键打开控制中心\n右键查看全部操作").lineSpacing(3)
                 }
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
@@ -148,12 +150,15 @@ private struct SettingsRootView: View {
                         }.padding(12).background(Color.tide.opacity(0.09),in:RoundedRectangle(cornerRadius:10))
                     }
                     switch page {
-                    case .home: DeskHome(model:model,desk:desk,scenes:scenes,edit:{ page = .scenes })
+                    case .home:
+                        DeskHome(model: model, desk: desk, scenes: scenes,
+                                 policy: { page = .display }, external: { page = .external },
+                                 edit: { createScene = $0; page = .scenes })
                     case .tools: DeskTools(desk:desk)
                     case .rules: RulePage(desk:desk,scenes:scenes)
                     case .display: displayPage
                     case .external: externalPage
-                    case .scenes: SceneSettingsView(model: scenes, actions: sceneActions,desk:desk)
+                    case .scenes: SceneSettingsView(model: scenes, actions: sceneActions, desk: desk, createScene: $createScene)
                     case .general: generalPage
                     }
                 }
@@ -181,9 +186,6 @@ private struct SettingsRootView: View {
                 Button { desk.direct?(.panel) } label: {
                     Label("控制中心",systemImage:"switch.2")
                 }
-                Button(model.state.builtinActive ? "关闭内屏" : "打开内屏") {
-                    model.actions.setBuiltin(!model.state.builtinActive)
-                }.disabled(!model.state.canToggleBuiltin).help(model.state.builtinHint)
             }
             if page == .external {
                 Button {
@@ -279,37 +281,16 @@ private struct SettingsRootView: View {
 
     private var externalPage: some View {
         VStack(alignment: .leading, spacing: 20) {
-            SettingsToggle(title: "用亮度键调节外接主屏",
-                detail: "内屏关闭时，按亮度键每次调节 5%，最低 10%。长按可连续调节。需支持 DDC/CI。",
-                value: binding(\.keysEnabled, model.actions.setBrightnessKeys))
-            if model.state.keysEnabled && !model.state.keysActive {
-                HStack {
-                    Text("实体亮度键监听未启用，请允许屏衡使用输入监控。")
-                        .font(.callout)
-                    Button("打开输入监控") {
-                        _ = CGRequestListenEventAccess()
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
-                            NSWorkspace.shared.open(url)
-                        }
-                    }
-                    Button("重试") { model.actions.setBrightnessKeys(true) }
-                }
-            }
-            SettingsToggle(title:"同步外屏亮度",detail:"亮度键和菜单栏滚轮同时调整其他支持 DDC 的外屏。",value:$desk.syncBrightness)
-            SettingsToggle(title:"音量键联动外接主屏",detail:"需开启亮度键监听。系统音量也可能同时变化。",value:$volumeKeys)
             if model.state.displays.isEmpty {
                 VStack(spacing: 14) {
                     Image(systemName: "display")
                         .font(.system(size: 48, weight: .light))
                         .foregroundStyle(.secondary)
-                    Text(model.state.externalCount == 0 ? "未连接物理外接显示器" :
-                            (model.state.displaysLoaded ? "没有读取到可用显示模式" : "正在读取显示模式…"))
-                        .font(.headline)
-                    Text("连接后可在这里查看分辨率、刷新率和支持的硬件控制。")
+                    Text(model.state.externalHint)
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 100)
+                .padding(.vertical, 35)
             }
             ForEach(model.state.displays) { display in
                 GroupBox {
@@ -367,6 +348,26 @@ private struct SettingsRootView: View {
                     .padding(12)
                 }
             }
+            Divider()
+            Text("键盘与滚轮").font(.headline)
+            SettingsToggle(title: "用亮度键调节外接主屏",
+                detail: "内屏关闭时，按亮度键每次调节 5%，最低 10%。长按可连续调节。需支持 DDC/CI。",
+                value: binding(\.keysEnabled, model.actions.setBrightnessKeys))
+            if model.state.keysEnabled && !model.state.keysActive {
+                HStack {
+                    Text("实体亮度键监听未启用，请允许屏衡使用输入监控。")
+                        .font(.callout)
+                    Button("打开输入监控") {
+                        _ = CGRequestListenEventAccess()
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    Button("重试") { model.actions.setBrightnessKeys(true) }
+                }
+            }
+            SettingsToggle(title:"同步外屏亮度",detail:"亮度键和菜单栏滚轮同时调整其他支持 DDC 的外屏。",value:$desk.syncBrightness)
+            SettingsToggle(title:"音量键联动外接主屏",detail:"需开启亮度键监听。系统音量也可能同时变化。",value:$volumeKeys)
         }
     }
 

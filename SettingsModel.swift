@@ -53,11 +53,27 @@ struct DisplaySettingsState: Equatable {
         return lidClosed != true || keepOnWhenClosed
     }
 
+    var policySummary: String {
+        switch externalMode {
+        case .angle: return "接外屏后，开盖至 \(angleThreshold)° 开启内屏，降至 \(angleThreshold - 5)° 后关闭。"
+        case .externalOnly: return "外屏稳定显示后，自动关闭内屏。"
+        case .manual: return "接外屏时由你手动切换内屏。"
+        }
+    }
+
+    var externalHint: String {
+        if externalCount == 0 { return "连接显示器后，可在这里调节亮度和刷新率。" }
+        if !displaysLoaded { return "正在读取外接显示器…" }
+        return "未读到显示模式，请唤醒外屏后重新读取。"
+    }
+
     var builtinHint: String {
         if keepOnWhenClosed && lidClosed == true { return "合盖保持已开启，内屏优先保持点亮。" }
-        if builtinActive && activeExternalCount == 0 { return "没有可用的物理外接画面，保持内屏开启。" }
-        if !builtinActive && lidClosed == true { return "默认合盖保护正在阻止点亮内屏。" }
-        return "手动操作后有 5 分钟优先期，安全恢复规则仍然有效。"
+        if builtinActive && activeExternalCount == 0 {
+            return externalCount == 0 ? "接上外屏并确认有画面后，才能关闭内屏。" : "外屏已连接但没有画面，请先唤醒外屏。"
+        }
+        if !builtinActive && lidClosed == true { return "请先打开盖子，再开启内屏。" }
+        return "手动切换优先 5 分钟，期间仍会执行安全恢复。"
     }
 }
 

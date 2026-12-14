@@ -762,7 +762,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         scheduleHiDPIRefresh()
         rebuildMenu()
-        if openSettingsOnLaunch { showSettings() }
+        if openSettingsOnLaunch || (firstWorkspaceLaunch && !LoginItem.isEnabled) { showSettings() }
+        UserDefaults.standard.set(true, forKey: "hasLaunchedWorkspace")
 
         // 启动后延迟静默检查更新（24 小时内只查一次），不打扰启动过程
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
@@ -1978,7 +1979,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)
         img?.isTemplate = true
         button.image = img
-        button.toolTip = "内屏：\(builtinActive ? "开" : "关")｜盖子：\(Lid.state.rawValue)"
+        button.toolTip = "屏衡 · 左键打开控制中心，右键查看全部操作\n内屏：\(builtinActive ? "开" : "关")｜盖子：\(Lid.state.rawValue)"
     }
 
     private var flashWork: DispatchWorkItem?
@@ -2380,6 +2381,7 @@ if arguments.count > 1 && !openSettingsOnLaunch {
     runCLI(arguments)
 }
 
+let firstWorkspaceLaunch = !UserDefaults.standard.bool(forKey: "hasLaunchedWorkspace")
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
