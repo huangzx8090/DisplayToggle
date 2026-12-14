@@ -103,6 +103,11 @@ final class DisplaySettingsModel: ObservableObject {
         self.actions = actions
     }
 
+    func updateAngle(_ angle: Int?) {
+        guard state.angle != angle else { return }
+        state.angle = angle
+    }
+
     func update(_ state: DisplaySettingsState) {
         // 现有采样器持续运行，只有状态改变时才让窗口重绘。
         if self.state != state { self.state = state }

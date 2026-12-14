@@ -164,15 +164,20 @@ enum DisplayService {
 
     /// 物理镜像从屏可能不在 active 列表里，但仍然能显示镜像源的画面。
     static func activeExternalCount() -> Int {
-        physicalExternalDisplays().filter {
+        activeExternalCount(in: physicalExternalDisplays())
+    }
+
+    static func activeExternalCount(in physical: [CGDirectDisplayID]) -> Int {
+        physical.filter {
             if CGDisplayIsActive($0) != 0 { return true }
             let source = CGDisplayMirrorsDisplay($0)
             return source != 0 && CGDisplayIsActive(source) != 0
         }.count
     }
 
-    static func topologyDescription() -> String {
-        let ids = Set(allDisplays() + onlineDisplays() + activeDisplays()).sorted()
+    static func topologyDescription(online: [CGDirectDisplayID] = onlineDisplays(),
+                                    active: [CGDirectDisplayID] = activeDisplays()) -> String {
+        let ids = Set(allDisplays() + online + active).sorted()
         return ids.map { id in
             let bounds = CGDisplayBounds(id)
             return "id=\(id) builtin=\(CGDisplayIsBuiltin(id)) online=\(CGDisplayIsOnline(id)) active=\(CGDisplayIsActive(id)) asleep=\(CGDisplayIsAsleep(id)) size=\(Int(bounds.width))x\(Int(bounds.height)) vendor=\(CGDisplayVendorNumber(id)) model=\(CGDisplayModelNumber(id)) mirror=\(CGDisplayMirrorsDisplay(id)) excluded=\(externalExclusionReason(id) ?? "no")"
@@ -180,8 +185,8 @@ enum DisplayService {
     }
 
     /// 所有在线显示器都在睡眠（= 系统息屏，不是拔线）
-    static func screenAsleep() -> Bool {
-        let online = onlineDisplays().filter {
+    static func screenAsleep(online displays: [CGDirectDisplayID] = onlineDisplays()) -> Bool {
+        let online = displays.filter {
             CGDisplayIsBuiltin($0) != 0 || externalExclusionReason($0) == nil
         }
         guard !online.isEmpty else { return false }
@@ -415,10 +420,8 @@ enum Lid {
 // MARK: - 开机自启（LaunchAgent）
 
 enum LoginItem {
-    static var plistURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/LaunchAgents/\(appBundleID).plist")
-    }
+    static let plistURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/LaunchAgents/\(appBundleID).plist")
 
     static var isEnabled: Bool {
         FileManager.default.fileExists(atPath: plistURL.path)
@@ -927,8 +930,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.angleNextAttempt = 0
                     dtlog("lid-angle angle=\(value.map(String.init) ?? "unknown") mode=\(String(describing: self.angleMode)) threshold=\(self.angleThreshold)")
                     self.tick()
+                } else {
+                    self.visibleSettingsModel?.updateAngle(value)
                 }
-                self.publishSettingsState()
             }
         }
         angleTimer = timer
@@ -943,20 +947,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             angleStatusItem?.updateText(angleStatusTitle())
             dtlog("lid-angle 读取超时，暂停角度控制")
         }
-        let extOnline = externalDisplayCount
-        let extActive = activeExternalDisplayCount
-        let builtinActive = DisplayService.isBuiltinActive()
+        // 只在本轮决策中复用列表。配置提交后的可见性和安全检查仍实时读取。
+        let online = DisplayService.onlineDisplays()
+        let active = DisplayService.activeDisplays()
+        let external = simulatedNoExternal ? [] : online.filter { DisplayService.externalExclusionReason($0) == nil }
+        let extOnline = external.count
+        let extActive = DisplayService.activeExternalCount(in: external)
+        let builtinActive = active.contains { CGDisplayIsBuiltin($0) != 0 }
         let lidState = Lid.state
         lidStatusItem?.updateText(lidStatusTitle(lidState))
         let activity = DisplayActivity(builtinActive: builtinActive,
                                        externalOnline: extOnline, externalActive: extActive,
                                        screensSleeping: screensSleeping,
-                                       physicalDisplaysAsleep: DisplayService.screenAsleep())
+                                       physicalDisplaysAsleep: DisplayService.screenAsleep(online: online))
         let asleep = activity.asleep
         var manual = ManualOverride.current
         if let manual { wantBuiltinOff = !manual.enabled }
 
-        let topology = DisplayService.topologyDescription()
+        let topology = DisplayService.topologyDescription(online: online, active: active)
         if topology != lastTopology {
             dtlog("topology " + topology)
             lastTopology = topology
@@ -973,6 +981,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let forceClosedOn = DisplayPriority.forceOnWhileClosed(keepOn: allowBuiltinOnWhenLidClosed,
                                                                 isClosed: lidState == .closed)
 
+        // 尝试切屏后，设置界面不能再使用切换前的活动状态。
+        var settingsActivity: DisplayActivity? = activity
+        func setBuiltin(enabled: Bool) -> DisplayService.ToggleResult {
+            settingsActivity = nil
+            return DisplayService.setBuiltin(enabled: enabled)
+        }
+
         if forceClosedOn {
             // 显式开启时，合盖保持点亮优先于手动关闭及外屏自动切换。
             watchdogSince = nil
@@ -985,7 +1000,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let now = ProcessInfo.processInfo.systemUptime
             if !builtinActive && !asleep && now >= closedOverrideNextAttempt {
                 closedOverrideNextAttempt = now + 2
-                let result = DisplayService.setBuiltin(enabled: true)
+                let result = setBuiltin(enabled: true)
                 dtlog("lid-override 合盖保持内屏点亮：\(result.message)")
             }
         } else {
@@ -1004,7 +1019,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                     if Date().timeIntervalSince(watchdogSince!) >= 1.5 {
                         dtlog("watchdog 点亮内屏")
-                        if DisplayService.setBuiltin(enabled: true).ok {
+                        if setBuiltin(enabled: true).ok {
                             wantBuiltinOff = false
                             ManualOverride.clear()
                             manual = nil
@@ -1029,7 +1044,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             wantBuiltinOff = false
                         } else if mayLightUpBuiltin && now >= angleNextAttempt {
                             angleNextAttempt = now + 2
-                            let result = DisplayService.setBuiltin(enabled: true)
+                            let result = setBuiltin(enabled: true)
                             dtlog("lid-angle 打开内屏：\(result.message)")
                             if result.ok { wantBuiltinOff = false }
                         }
@@ -1038,13 +1053,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             wantBuiltinOff = true
                         } else if now >= angleNextAttempt {
                             angleNextAttempt = now + 2
-                            let result = DisplayService.setBuiltin(enabled: false)
+                            let result = setBuiltin(enabled: false)
                             dtlog("lid-angle 关闭内屏：\(result.message)")
                             if result.ok { wantBuiltinOff = true }
                         }
                     }
                 } else if manual?.enabled == false && builtinActive {
-                    _ = DisplayService.setBuiltin(enabled: false)
+                    _ = setBuiltin(enabled: false)
                 }
             } else {
                 if mode == .externalOnly && manual == nil && !wantBuiltinOff && extOnline > 0 && extActive > 0 && builtinActive && !asleep {
@@ -1052,7 +1067,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     if let since = externalStableSince {
                         if now.timeIntervalSince(since) > 1.0 {
                             dtlog("auto-off: 外接屏已稳定，关闭内屏")
-                            if DisplayService.setBuiltin(enabled: false).ok {
+                            if setBuiltin(enabled: false).ok {
                                 wantBuiltinOff = true
                                 externalStableSince = nil
                             }
@@ -1065,7 +1080,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 if !asleep && wantBuiltinOff && builtinActive && extActive > 0 &&
                     (mode == .externalOnly || manual?.enabled == false) {
-                    _ = DisplayService.setBuiltin(enabled: false)
+                    _ = setBuiltin(enabled: false)
                 }
             }
         }
@@ -1106,8 +1121,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             rebuildMenu()
         } else if menuExternalCount != extOnline || menuLid != lidState {
             rebuildMenu()
-        } else {
-            publishSettingsState()
+        } else if let model = visibleSettingsModel {
+            model.update(makeSettingsState(activity: settingsActivity, visible: builtinVisible, lid: lidState))
         }
     }
 
@@ -1648,8 +1663,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             apply:{ [weak self] id in self?.popover.performClose(nil); self?.applyScene(id,fromMenu:true) }))
         if button.window?.isVisible == true {
             popover.show(relativeTo:button.bounds,of:button,preferredEdge:.minY)
-        } else if let content = controller.window?.contentView {
+        } else {
             controller.present()
+            guard let content = controller.window?.contentView else { return }
             let anchor = NSRect(x:content.bounds.maxX - 132,y:content.isFlipped ? 55 : content.bounds.maxY - 55,width:1,height:1)
             popover.show(relativeTo:anchor,of:content,preferredEdge:.minY)
         }
@@ -1897,22 +1913,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settingsController = SettingsWindowController(
                 model: DisplaySettingsModel(state: makeSettingsState(), actions: actions),
                 scenes: sceneModel, sceneActions: sceneActions, desk: desk)
+        } else {
+            settingsController?.model.update(makeSettingsState())
         }
-        settingsController?.model.update(makeSettingsState())
+    }
+
+    private var visibleSettingsModel: DisplaySettingsModel? {
+        guard let controller = settingsController,
+              popover.isShown || controller.window?.isVisible == true else { return nil }
+        return controller.model
     }
 
     private func publishSettingsState() {
-        guard let controller = settingsController, controller.window?.isVisible == true || popover.isShown else { return }
-        controller.model.update(makeSettingsState())
+        visibleSettingsModel?.update(makeSettingsState())
     }
 
-    private func makeSettingsState() -> DisplaySettingsState {
+    private func makeSettingsState(activity: DisplayActivity? = nil, visible: Bool? = nil,
+                                   lid: Lid.State = Lid.state) -> DisplaySettingsState {
         var state = DisplaySettingsState()
-        state.builtinActive = DisplayService.isBuiltinActive()
-        state.builtinVisible = DisplayService.isBuiltinVisible()
-        state.externalCount = externalDisplayCount
-        state.activeExternalCount = activeExternalDisplayCount
-        let lid = Lid.state
+        state.builtinActive = activity?.builtinActive ?? DisplayService.isBuiltinActive()
+        state.builtinVisible = visible ?? DisplayService.isBuiltinVisible()
+        state.externalCount = activity?.externalOnline ?? externalDisplayCount
+        state.activeExternalCount = activity?.externalActive ?? activeExternalDisplayCount
         state.lidClosed = lid == .unknown ? nil : lid == .closed
         state.angle = angleValue
         state.externalMode = externalMode
