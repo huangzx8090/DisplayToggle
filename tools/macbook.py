@@ -97,18 +97,7 @@ def texture(name, pixels):
     return image
 
 
-y, x = np.mgrid[0:784,0:1216] / np.array([783,1215])[:,None,None]
-rgb = np.array([.22,.32,.93]) + y[:,:,None]*[.37,.52,.06]
-for offset, slope, wave, phase, dark, light in [
-        (.81,-.36,.14,1.1,[.24,.15,.78],[.83,.83,1]),
-        (.12,.68,.15,.4,[.11,.15,.68],[.41,.86,1]),
-        (.45,-.32,.14,1.7,[.09,.07,.48],[.65,.49,1]),
-        (-.16,.54,.13,1,[.08,.14,.52],[.27,.58,1])]:
-    d = offset + slope*x + wave*np.cos(5*x+phase) - y
-    color = dark + (np.array(light)-dark)*np.exp(-5*np.maximum(d,0))[:,:,None]
-    mix = np.clip(d*390+.5,0,1)[:,:,None]
-    rgb = color*mix + rgb*(1-mix)
-wallpaper = texture("screen", np.dstack([rgb,np.ones_like(x)]))
+wallpaper = bpy.data.images.load(str(out / "screen.png"))
 y, x = np.mgrid[-154:154,-205:205]
 d = np.maximum(abs(x)-139,0)**2 + np.maximum(abs(y)-94,0)**2
 shadow = texture("shadow", np.dstack([x*0,y*0,x*0,.34*np.exp(-d/590)]))

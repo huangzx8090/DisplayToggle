@@ -6,6 +6,8 @@
 ```bash
 out=$(mktemp -d)
 python3 tools/keycaps.py "$out"
+swiftc DisplayWallpaper.swift tools/export-wallpaper.swift -o "$out/export-wallpaper"
+"$out/export-wallpaper" "$out/screen.png"
 /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python-exit-code 1 -P tools/macbook.py -- "$out"
 swift tools/prepare-macbook.swift "$out/mesh.json" Assets/MacBook/model.scn
 cp "$out"/{keys,screen,shadow}.png Assets/MacBook/
