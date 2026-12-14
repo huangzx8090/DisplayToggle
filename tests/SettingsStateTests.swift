@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 @main
@@ -59,6 +60,22 @@ struct SettingsStateTests {
         expect(!state.canToggleBuiltin, "默认合盖时不能从设置窗口点亮内屏")
         state.keepOnWhenClosed = true
         expect(state.canToggleBuiltin, "显式开启合盖保持后允许点亮")
+        let actions = SettingsActions(
+            setBuiltin: { _ in }, selectMode: { _ in }, setThreshold: { _ in },
+            setAutoRestore: { _ in }, setKeepOnWhenClosed: { _ in }, setAutoTrueTone: { _ in },
+            setBrightnessKeys: { _ in }, setLoginEnabled: { _ in }, selectDisplayMode: { _, _ in },
+            setHardware: { _, _, _ in }, refreshDisplays: {}, openLog: {}, exportDiagnostics: {}, checkUpdates: {})
+        let model = DisplaySettingsModel(state: state, actions: actions)
+        var updates = 0
+        let observation = model.$state.dropFirst().sink { _ in updates += 1 }
+        model.updateAngle(97)
+        model.updateAngle(97)
+        state.angle = 97
+        expect(model.state == state && updates == 1, "相同角度只发布一次，其他设置保持不变")
+        model.updateAngle(nil)
+        state.angle = nil
+        expect(model.state == state && updates == 2, "传感器读数丢失时清除角度")
+        observation.cancel()
         print("设置状态与开合几何测试全部通过")
     }
 }

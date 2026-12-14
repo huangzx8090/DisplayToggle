@@ -7,8 +7,17 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
 final class SettingsWindowController: NSWindowController {
     let model: DisplaySettingsModel
 
+    private let root: SettingsRootView
+
     init(model: DisplaySettingsModel, scenes: DisplaySceneModel, sceneActions: SceneSettingsActions, desk: DeskCoordinator) {
         self.model = model
+        root = SettingsRootView(model: model, scenes: scenes, sceneActions: sceneActions, desk: desk)
+        super.init(window: nil)
+    }
+
+    // 菜单栏控制中心只需要共享模型，打开设置时再创建窗口和视图树。
+    func prepareWindow() {
+        guard self.window == nil else { return }
         let window = SettingsWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1060, height: 760),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -18,15 +27,15 @@ final class SettingsWindowController: NSWindowController {
         window.contentMinSize = NSSize(width: 900, height: 630)
         window.isReleasedWhenClosed = false
         window.setFrameAutosaveName("DisplayToggleSettings")
-        window.contentView = NSHostingView(rootView: SettingsRootView(
-            model: model, scenes: scenes, sceneActions: sceneActions, desk:desk))
+        window.contentView = NSHostingView(rootView: root)
         if !window.setFrameUsingName("DisplayToggleSettings") { window.center() }
-        super.init(window: window)
+        self.window = window
     }
 
     required init?(coder: NSCoder) { nil }
 
     func present() {
+        prepareWindow()
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
