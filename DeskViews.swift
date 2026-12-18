@@ -332,6 +332,8 @@ struct DeskTools: View {
                 }
             }
             Divider()
+            DisplayStudioTools()
+            Divider()
             Text("投屏前隐藏应用").font(.title3.bold())
             HStack {
                 PrivacyApps(bundles: $apps)

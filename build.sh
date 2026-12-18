@@ -31,7 +31,8 @@ BINARIES=()
 for architecture in $ARCHS; do
     case "$architecture" in arm64|x86_64) ;; *) echo "不支持的架构: $architecture" >&2; exit 1 ;; esac
     binary="$ARCH_DIR/$APP_NAME-$architecture"
-    swiftc -import-objc-header SystemHUD.h -O -target "$architecture-apple-macos13.0" main.swift WorkspacePolicy.swift DeskCoordinator.swift DeskServices.swift DisplayWallpaper.swift DeskViews.swift SystemHUD.swift BrightnessKeys.swift Version.swift DiagnosticReport.swift Updater.swift HiDPI.swift ModeCatalog.swift DisplayInfo.swift DisplayPolicy.swift DisplayConfigurationLock.swift DDCService.swift DDCProtocol.swift DDCPreview.swift PreviewLock.swift TrueTonePolicy.swift TrueToneService.swift LidAngle.swift AnglePolicy.swift KeyboardBacklightPolicy.swift KeyboardBacklight.swift SettingsModel.swift SettingsWindow.swift LidGeometry.swift LidIllustration.swift DisplayScene.swift SceneDisplayService.swift SceneSettingsView.swift -o "$binary"
+    clang -fobjc-arc -target "$architecture-apple-macos13.0" -c VirtualScreen.m -o "$binary-virtual.o"
+    swiftc "$binary-virtual.o" -import-objc-header SystemHUD.h -O -target "$architecture-apple-macos13.0" main.swift WorkspacePolicy.swift DeskCoordinator.swift DeskServices.swift DisplayWallpaper.swift DeskViews.swift DisplayStudio.swift SystemHUD.swift BrightnessKeys.swift Version.swift DiagnosticReport.swift Updater.swift HiDPI.swift ModeCatalog.swift DisplayInfo.swift DisplayPolicy.swift DisplayConfigurationLock.swift DDCService.swift DDCProtocol.swift DDCPreview.swift PreviewLock.swift TrueTonePolicy.swift TrueToneService.swift LidAngle.swift AnglePolicy.swift KeyboardBacklightPolicy.swift KeyboardBacklight.swift SettingsModel.swift SettingsWindow.swift LidGeometry.swift LidIllustration.swift DisplayScene.swift SceneDisplayService.swift SceneSettingsView.swift -o "$binary"
     BINARIES+=("$binary")
 done
 if [ "${#BINARIES[@]}" -eq 1 ]; then
@@ -73,6 +74,6 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --sign - --timestamp=none "$APP" >/dev/null 2>&1
+codesign --force --sign "${DISPLAYTOGGLE_SIGN_IDENTITY:--}" --timestamp=none "$APP" >/dev/null 2>&1
 codesign --verify --deep --strict "$APP"
 echo "built: $APP"

@@ -149,7 +149,7 @@ enum DisplayService {
         let bounds = CGDisplayBounds(id)
         if bounds.width <= 1 || bounds.height <= 1 { return "placeholder" }
         let vendor = CGDisplayVendorNumber(id)
-        if vendor == 0 || vendor == 0x756E6B6E { return "unknown-or-virtual-vendor" }
+        if vendor == 0 || vendor == 0x756E6B6E || vendor == 0x50484C31 { return "unknown-or-virtual-vendor" }
         return nil
     }
 
@@ -775,7 +775,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        if keysEnabled && !brightnessKeys.active && CGPreflightListenEventAccess() {
+        if keysEnabled && !brightnessKeys.active && (CGPreflightListenEventAccess() || AXIsProcessTrusted()) {
             brightnessKeys.start()
             publishSettingsState()
         }
@@ -1254,9 +1254,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: 动作
 
+    private func controlDisplay() -> HiDPIDisplay? {
+        if UserDefaults.standard.bool(forKey: "controlUnderPointer"),
+           let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }),
+           let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32,
+           let display = ddcDisplays.first(where: { $0.id == id }) { return display }
+        return ddcDisplays.first { $0.id == CGMainDisplayID() }
+    }
+
     private func volumeKey(_ step: Int) {
         guard UserDefaults.standard.bool(forKey:"deskVolumeKeys"),
-              let display = ddcDisplays.first(where: { $0.id == CGMainDisplayID() }),
+              let display = controlDisplay(),
               ddcValues[display]?.contains(where: { $0.feature == .volume }) == true else { return }
         volumePending = max(-20,min(20,volumePending + step))
         volumeTimer?.cancel()
@@ -1266,21 +1274,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.volumePending = 0
             guard self.desk.available(), display.isAvailable,
                 let current = self.ddcValues[display]?.first(where: { $0.feature == .volume }) else { return }
-            self.adjustDDC(display:display,feature:.volume,percent:max(0,min(100,current.percent + Double(delta)*5)))
+            guard !self.ddcBusy.contains(display), delta != 0 else { return }
+            let target = max(0, min(100, current.percent + Double(delta) * 5))
+            self.hud.show(target, on: display.id, volume: true) {
+                self.brightnessKeys.show("外屏音量  \(Int(target.rounded()))%", display: display.id)
+            }
+            self.adjustDDC(display: display, feature: .volume, percent: target)
         }
         volumeTimer = task
         DispatchQueue.main.asyncAfter(deadline:.now()+0.15,execute:task)
     }
 
-    private func handleBrightnessKey(_ step: Int, scroll: Bool = false, remainingTarget: Double? = nil) {
+    private func handleBrightnessKey(_ step: Int, scroll: Bool = false, remainingTarget: Double? = nil, pinned: HiDPIDisplay? = nil) {
         guard (keysEnabled || scroll), !screensSleeping, !sceneModel.isApplying, !hiDPIBusy,
               (scroll || !DisplayService.isBuiltinActive()), !ddcReading,
-              let display = ddcDisplays.first(where: { $0.id == CGMainDisplayID() }) ?? (scroll ? hiDPISnapshots.first?.display : nil),
+              let display = pinned ?? keyDisplay ?? controlDisplay() ?? (scroll ? hiDPISnapshots.first?.display : nil),
               display.isAvailable, let current = ddcValues[display]?.first(where: { $0.feature == .brightness }),
               keyDisplay == display || (keyDisplay == nil && !ddcBusy.contains(display)) else { return }
         let burst = keyBurst ?? BrightnessBurst(remainingTarget ?? current.percent)
         if remainingTarget == nil {
-            burst.advance(step)
+            burst.advance(step, increment: UserDefaults.standard.integer(forKey: "brightnessIncrement"))
             let value = burst.current
             hud.show(value,on:display.id) { [weak self] in
                 self?.brightnessKeys.show("☀  外屏亮度  \(Int(value.rounded()))%", display:display.id)
@@ -1318,9 +1331,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         self.ddcValues[other]?.append(reading)
                     }
                     self.desk.saveMemory()
-                    if (scroll || CGMainDisplayID() == display.id),
-                       Int((target * Double(actual.maximum) / 100).rounded()) != Int(actual.current) {
-                        self.handleBrightnessKey(0,scroll:scroll,remainingTarget:target)
+                    if Int((target * Double(actual.maximum) / 100).rounded()) != Int(actual.current) {
+                        self.handleBrightnessKey(0,scroll:scroll,remainingTarget:target, pinned:display)
                     }
                 } else {
                     self.brightnessKeys.show("未能确认外屏亮度", display: display.id)
