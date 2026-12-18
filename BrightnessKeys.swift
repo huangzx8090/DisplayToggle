@@ -21,8 +21,8 @@ enum BrightnessStep {
         }
     }
 
-    static func target(current: Double, steps: Int) -> Double {
-        let next = current + Double(steps) * 5
+    static func target(current: Double, steps: Int, increment: Int = 5) -> Double {
+        let next = current + Double(steps) * Double([1, 2, 5, 10].contains(increment) ? increment : 5)
         return min(100, max(min(current, 10), next))
     }
 }
@@ -36,12 +36,18 @@ final class BrightnessKeys {
     private var repeating: Timer?
     private var held: Int?
     private var lastHardwareTime = -Double.infinity
-    var active: Bool { manager != nil }
+    private var mediaTap: CFMachPort?
+    private var mediaSource: CFRunLoopSource?
+    var active: Bool { manager != nil || mediaTap != nil }
     private var hud: NSPanel?
     private var hide: DispatchWorkItem?
 
     func stop() {
         cancelRepeat()
+        if let mediaSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), mediaSource, .commonModes) }
+        if let mediaTap { CFMachPortInvalidate(mediaTap) }
+        mediaSource = nil
+        mediaTap = nil
         if let manager {
             IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
             IOHIDManagerClose(manager, 0)
@@ -54,18 +60,44 @@ final class BrightnessKeys {
     }
 
     func start() {
-        guard !active else { return }
         stop()
-        if CGPreflightListenEventAccess() { installHardwareKeys() }
-        // 系统媒体键可能直接派发给后台应用，也可能发往其他应用。两条路径都不吞键。
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .systemDefined) { [weak self] event in
-            self?.receive(event)
-            return event
+        let trusted = AXIsProcessTrusted()
+        let canListen = CGPreflightListenEventAccess()
+        if canListen { installHardwareKeys() }
+        if trusted || canListen { installMediaTap(trusted: trusted) }
+        if mediaTap == nil {
+            localMonitor = NSEvent.addLocalMonitorForEvents(matching: .systemDefined) { [weak self] event in
+                self?.receive(event)
+                return event
+            }
+            globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .systemDefined) { [weak self] event in
+                self?.receive(event)
+            }
         }
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .systemDefined) { [weak self] event in
-            self?.receive(event)
-        }
-        dtlog("brightness keys HID=\(active), input monitoring=\(CGPreflightListenEventAccess())")
+        dtlog("brightness keys HID=\(manager != nil), input monitoring=\(canListen), AX=\(trusted), mediaTap=\(mediaTap != nil)")
+    }
+
+    private func installMediaTap(trusted: Bool) {
+        // 仅订阅系统媒体事件，不订阅普通键盘输入，也不吞掉原事件。
+        let mask = CGEventMask(1) << NSEvent.EventType.systemDefined.rawValue
+        guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
+            options: trusted ? .defaultTap : .listenOnly, eventsOfInterest: mask,
+            callback: { _, type, event, context in
+                guard let context else { return Unmanaged.passUnretained(event) }
+                let owner = Unmanaged<BrightnessKeys>.fromOpaque(context).takeUnretainedValue()
+                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                    if let tap = owner.mediaTap { CGEvent.tapEnable(tap: tap, enable: true) }
+                } else if type.rawValue == NSEvent.EventType.systemDefined.rawValue,
+                          let key = NSEvent(cgEvent: event) {
+                    owner.receive(key)
+                }
+                return Unmanaged.passUnretained(event)
+            }, userInfo: Unmanaged.passUnretained(self).toOpaque()),
+            let source = CFMachPortCreateRunLoopSource(nil, tap, 0) else { return }
+        mediaTap = tap
+        mediaSource = source
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
     }
 
     private func installHardwareKeys() {
@@ -142,8 +174,9 @@ final class BrightnessKeys {
         guard let step = BrightnessStep.decode(subtype: key.subtype.rawValue, data: key.data1) else { return }
         // 同一按键有时还会产生系统媒体事件，等待 HID 到达后去重。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
-            guard let self, self.localMonitor != nil, self.held == nil,
+            guard let self, self.localMonitor != nil || self.mediaTap != nil, self.held == nil,
                   ProcessInfo.processInfo.systemUptime - self.lastHardwareTime > 0.12 else { return }
+            dtlog("brightness key media step=\(step)")
             self.onStep?(step)
         }
     }
@@ -190,9 +223,9 @@ final class BrightnessBurst {
         defer { lock.unlock() }
         return target
     }
-    func advance(_ steps: Int) {
+    func advance(_ steps: Int, increment: Int = 5) {
         lock.lock()
         defer { lock.unlock() }
-        target = BrightnessStep.target(current: target,steps:steps)
+        target = BrightnessStep.target(current: target, steps: steps, increment: increment)
     }
 }

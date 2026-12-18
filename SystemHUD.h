@@ -1,3 +1,4 @@
+#import "VirtualScreen.h"
 #import <Foundation/Foundation.h>
 @protocol ScreenBrightnessHUD
 - (void)showImage:(long long)image onDisplayID:(unsigned int)screen priority:(unsigned int)priority

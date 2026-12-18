@@ -81,6 +81,8 @@ private struct SettingsRootView: View {
     let scenes: DisplaySceneModel
     let sceneActions: SceneSettingsActions
     @ObservedObject var desk: DeskCoordinator
+    @AppStorage("brightnessIncrement") private var increment = 5
+    @AppStorage("controlUnderPointer") private var underPointer = false
     @AppStorage("deskVolumeKeys") private var volumeKeys = false
     private static let porcelainIcon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
         .flatMap { NSImage(contentsOf: $0) }
@@ -359,14 +361,19 @@ private struct SettingsRootView: View {
             }
             Divider()
             Text("键盘与滚轮").font(.headline)
-            SettingsToggle(title: "用亮度键调节外接主屏",
-                detail: "内屏关闭时，按亮度键每次调节 5%，最低 10%。长按可连续调节。需支持 DDC/CI。",
+            SettingsToggle(title: "用亮度键调节外屏",
+                detail: "内屏关闭时，亮度最低 10%。长按可连续调节。需支持 DDC/CI。",
                 value: binding(\.keysEnabled, model.actions.setBrightnessKeys))
+            Picker("每次调节亮度", selection: $increment) {
+                ForEach([1, 2, 5, 10], id: \.self) { Text("\($0)%") }
+            }.pickerStyle(.segmented)
+            SettingsToggle(title: "优先调节指针所在外屏", detail: "适用于亮度键、音量键和菜单栏滚轮。指针不在可控外屏时优先使用主屏。", value: $underPointer)
             if model.state.keysEnabled && !model.state.keysActive {
                 HStack {
-                    Text("实体亮度键监听未启用，请允许屏衡使用输入监控。")
+                    Text("按键监听未启用。可授权输入监控，或使用已有的辅助功能授权。")
                         .font(.callout)
-                    Button("打开输入监控") {
+                    Button("辅助功能") { DeskWindows.request() }
+                    Button("输入监控") {
                         _ = CGRequestListenEventAccess()
                         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
                             NSWorkspace.shared.open(url)
@@ -376,7 +383,7 @@ private struct SettingsRootView: View {
                 }
             }
             SettingsToggle(title:"同步外屏亮度",detail:"亮度键和菜单栏滚轮同时调整其他支持 DDC 的外屏。",value:$desk.syncBrightness)
-            SettingsToggle(title:"音量键联动外接主屏",detail:"需开启亮度键监听。系统音量也可能同时变化。",value:$volumeKeys)
+            SettingsToggle(title:"音量键联动外屏",detail:"需开启亮度键监听。系统音量也可能同时变化。",value:$volumeKeys)
         }
     }
 
