@@ -1462,8 +1462,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     break
                 case .failure(let message):
                     self.showAlert(message)
-                case .preview(let url, let transaction):
-                    self.confirmHiDPIPreview(url, transaction: transaction)
+                case .preview(let url, _):
+                    if !HiDPIService.confirm(url) { self.showAlert("切换已超时，正在还原原显示模式。") }
                 }
                 self.hiDPIBusy = false
                 self.scheduleHiDPIRefresh()
@@ -1747,7 +1747,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .unchanged: return nil
         case .failure(let message): return message
         case .preview(let url,let transaction):
-            if automatic && display.isAvailable && HiDPIService.hasSafeBackup(excluding:screen) {
+            if !automatic || (display.isAvailable && HiDPIService.hasSafeBackup(excluding:screen)) {
                 return HiDPIService.confirm(url) ? nil : "已超时，正在还原"
             }
             return confirmHiDPIPreview(url,transaction:transaction) ? nil : "未保留新模式"
@@ -2137,7 +2137,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     item.isEnabled = false
                     modesMenu.addItem(item)
                 }
-                let backupAvailable = HiDPIService.hasSafeBackup(excluding: snapshot.display)
                 let hardware = ddcValues[snapshot.display] ?? []
                 if !hardware.isEmpty {
                     modesMenu.addItem(.separator())
@@ -2158,8 +2157,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     refresh.isEnabled = !ddcReading
                     modesMenu.addItem(refresh)
                 }
-                if snapshot.mirrored || !backupAvailable {
-                    let reason = snapshot.mirrored ? "镜像状态暂不支持切换模式" : "单屏更改后请及时确认，超时将尝试还原"
+                if snapshot.mirrored {
+                    let reason = "镜像状态暂不支持切换模式"
                     let item = NSMenuItem(title: reason, action: nil, keyEquivalent: "")
                     item.isEnabled = false
                     modesMenu.addItem(item)
