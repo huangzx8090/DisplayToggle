@@ -369,9 +369,9 @@ struct QuickDesk: View {
         let height = model.state.displays.reduce(CGFloat.zero) { total, display in
             let messages = [display.hardwareMessage, display.restriction].compactMap { $0 }.count
             return total + 82 + CGFloat(58 * display.hardware.count + 32 * messages)
-                + (hasRateChoice(display) ? 38 : 0)
+                + (hasRateChoice(display) ? 32 * CGFloat((display.refreshRates.count + 2) / 3) : 0)
         }
-        return min(245, height)
+        return min(300, height)
     }
 
     var body: some View {
@@ -410,17 +410,15 @@ struct QuickDesk: View {
                                 }
                             }
                             if hasRateChoice(display) {
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack {
-                                        ForEach(display.refreshRates.indices, id: \.self) { index in
-                                            let mode = display.refreshRates[index]
-                                            Button(mode.refreshTitle) {
-                                                model.actions.selectDisplayMode(display.id, mode)
-                                            }
-                                            .disabled(
-                                                mode.matches(display.current) || display.restriction != nil
-                                                    || model.state.displayModeBusy)
+                                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3)) {
+                                    ForEach(display.refreshRates.indices, id: \.self) { index in
+                                        let mode = display.refreshRates[index]
+                                        Button(mode.refreshTitle) {
+                                            model.actions.selectDisplayMode(display.id, mode)
                                         }
+                                        .disabled(
+                                            mode.matches(display.current) || display.restriction != nil
+                                                || model.state.displayModeBusy)
                                     }
                                 }
                             }
@@ -432,7 +430,7 @@ struct QuickDesk: View {
             if !scenes.presets.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack { ForEach(scenes.presets) { p in Button(p.name) { apply(p.id) } } }
-                }.disabled(scenes.isApplying)
+                }.frame(height: 26).disabled(scenes.isApplying)
             }
             AwakeRow(desk: desk)
             if desk.privacy { Button("恢复隐藏的应用") { desk.restoreHidden() } }
