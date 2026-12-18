@@ -1658,6 +1658,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let controller = settingsController else { return }
         popover.appearance = NSAppearance(named: .aqua)
         popover.behavior = .transient
+        popover.animates = false
         popover.contentViewController = NSHostingController(rootView: QuickDesk(model:controller.model,desk:desk,
             scenes:sceneModel, settings:{ [weak self] in self?.showSettings() },
             apply:{ [weak self] id in self?.popover.performClose(nil); self?.applyScene(id,fromMenu:true) }))
@@ -1670,6 +1671,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             popover.show(relativeTo:anchor,of:content,preferredEdge:.minY)
         }
         publishSettingsState()
+        if let panel = popover.contentViewController?.view.window {
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: NSWindow.didResizeNotification, object: nil)
+            center.addObserver(self, selector: #selector(keepControlVisible), name: NSWindow.didResizeNotification, object: panel)
+            keepControlVisible()
+        }
+    }
+
+    @objc private func keepControlVisible() {
+        guard let panel = popover.contentViewController?.view.window,
+              let bounds = panel.screen?.visibleFrame else { return }
+        // 硬件信息异步加载后，弹窗高度可能再次变化。
+        let frame = panel.frame
+        let top = min(bounds.maxY, max(frame.maxY, bounds.minY + frame.height))
+        if top != frame.maxY {
+            panel.setFrameTopLeftPoint(NSPoint(x: frame.minX, y: top))
+        }
     }
 
     private func sendDeviceCommand(_ id: UInt32, source: UInt16?) {
